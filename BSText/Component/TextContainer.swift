@@ -68,16 +68,16 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             if _path == nil {
                 _size = textClipCGSize(newValue)
             }
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let s = _size
-            lock.signal()
+            lock.unlock()
             return s
         }
     }
@@ -89,7 +89,7 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             if _path == nil {
                 var i = newValue
                 if i.top < 0 { i.top = 0 }
@@ -98,12 +98,12 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
                 if i.right < 0 { i.right = 0 }
                 _insets = i
             }
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let i = _insets
-            lock.signal()
+            lock.unlock()
             return i
         }
     }
@@ -115,7 +115,7 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             _path = newValue?.copy() as? UIBezierPath;
             if (_path != nil) {
                 let bounds = _path!.bounds;
@@ -128,12 +128,12 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
                 _size = size;
                 _insets = insets;
             }
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let p = _path
-            lock.signal()
+            lock.unlock()
             return p
         }
     }
@@ -145,14 +145,14 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             _exclusionPaths = newValue
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let p = _exclusionPaths
-            lock.signal()
+            lock.unlock()
             return p
         }
     }
@@ -164,14 +164,14 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             _pathLineWidth = newValue
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let p = _pathLineWidth
-            lock.signal()
+            lock.unlock()
             return p
         }
     }
@@ -185,14 +185,14 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             _pathFillEvenOdd = newValue
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let p = _pathFillEvenOdd
-            lock.signal()
+            lock.unlock()
             return p
         }
     }
@@ -204,14 +204,14 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             _isVerticalForm = newValue
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let v = _isVerticalForm
-            lock.signal()
+            lock.unlock()
             return v
         }
     }
@@ -223,14 +223,14 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             _maximumNumberOfRows = newValue
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let m = _maximumNumberOfRows
-            lock.signal()
+            lock.unlock()
             return m
         }
     }
@@ -242,14 +242,14 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             _truncationType = newValue
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let t = _truncationType
-            lock.signal()
+            lock.unlock()
             return t
         }
     }
@@ -261,14 +261,14 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             _truncationToken = newValue?.copy() as? NSAttributedString
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let t = _truncationToken
-            lock.signal()
+            lock.unlock()
             return t
         }
     }
@@ -281,14 +281,14 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
             if readonly {
                 fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
             }
-            lock.wait()
+            lock.lock()
             _linePositionModifier = newValue?.copy() as? TextLinePositionModifier
-            lock.signal()
+            lock.unlock()
         }
         get {
-            lock.wait()
+            lock.lock()
             let l = _linePositionModifier
-            lock.signal()
+            lock.unlock()
             return l
         }
     }
@@ -296,7 +296,7 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
     
     ///< used only in TextLayout.implementation
     internal var readonly = false
-    internal let lock: DispatchSemaphore = DispatchSemaphore(value: 1)
+    internal let lock = NSLock()
 
     
     /// Creates a container with the specified size. @param size The size.
@@ -325,7 +325,7 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
     // MARK: - NSCopying
     public func copy(with zone: NSZone? = nil) -> Any {
         let one = TextContainer.init()
-        lock.wait()
+        lock.lock()
         one._size = _size
         one._insets = _insets
         one._path = _path
@@ -337,7 +337,7 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
         one._truncationType = _truncationType
         one._truncationToken = _truncationToken?.copy() as? NSAttributedString
         one._linePositionModifier = _linePositionModifier
-        lock.signal()
+        lock.unlock()
         return one
     }
     

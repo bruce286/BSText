@@ -4,7 +4,7 @@ import BSText
 
 /// First-class SwiftUI wrapper around `BSText.BSLabel` with:
 /// - iOS 16+ `sizeThatFits(_:uiView:context:)` and pixel-rounded width caching
-/// - Environment awareness (`font`, `lineLimit`, `multilineTextAlignment`, `layoutDirection`, `dynamicTypeSize`)
+/// - Environment awareness (`lineLimit`, `multilineTextAlignment`, `layoutDirection`, `sizeCategory`)
 /// - Value-diffed `updateUIView` (prevents clobbering per-range attributes or redundant relayouts)
 /// - `@BSTextBuilder` initializer and expand/collapse support
 @available(iOS 13.0, *)
@@ -32,6 +32,7 @@ public struct BSLabelView: UIViewRepresentable {
     @Environment(\.multilineTextAlignment) private var envAlignment
     @Environment(\.lineLimit) private var envLineLimit
     @Environment(\.layoutDirection) private var envLayoutDirection
+    @Environment(\.sizeCategory) private var envSizeCategory
 
     private let content: Content
     private var font: UIFont?
@@ -113,7 +114,18 @@ public struct BSLabelView: UIViewRepresentable {
         }
 
         let quantizedWidth = Int((targetWidth * 2).rounded())
-        let cacheKey = SizingKey(content: content, width: quantizedWidth, lines: resolvedLineLimit, font: font, color: textColor, alignment: resolvedAlignment)
+        let cacheKey = SizingKey(
+            content: content,
+            width: quantizedWidth,
+            lines: resolvedLineLimit,
+            font: font,
+            color: textColor,
+            alignment: resolvedAlignment,
+            lineBreakMode: lineBreakMode,
+            parserID: parser.map { ObjectIdentifier($0) },
+            hasExpandableConfig: expandableConfig != nil,
+            sizeCategory: envSizeCategory
+        )
         if let cached = context.coordinator.cachedSize, context.coordinator.cachedSizingKey == cacheKey {
             return cached
         }
@@ -156,8 +168,9 @@ public struct BSLabelView: UIViewRepresentable {
         if force || label.adjustsFontForContentSizeCategory != adjustsFontForContentSizeCategory {
             label.adjustsFontForContentSizeCategory = adjustsFontForContentSizeCategory
         }
-        if force || label.semanticContentAttribute != (envLayoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight) {
-            label.semanticContentAttribute = envLayoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+        let targetSemantic: UISemanticContentAttribute = envLayoutDirection == .rightToLeft ? .forceRightToLeft : .unspecified
+        if force || label.semanticContentAttribute != targetSemantic {
+            label.semanticContentAttribute = targetSemantic
         }
         if force || label.lineBreakMode != lineBreakMode {
             label.lineBreakMode = lineBreakMode
@@ -170,12 +183,8 @@ public struct BSLabelView: UIViewRepresentable {
             label.textAlignment = alignment
             coordinator.lastAlignment = alignment
         }
-        if let onHighlightTap = onHighlightTap {
-            label.highlightTapAction = onHighlightTap
-        }
-        if let onTextTap = onTextTap {
-            label.textTapAction = onTextTap
-        }
+        label.highlightTapAction = onHighlightTap
+        label.textTapAction = onTextTap
 
         let currentParserID = parser.map { ObjectIdentifier($0) }
         let parserChanged = force || coordinator.lastParserID != currentParserID
@@ -247,6 +256,10 @@ public struct BSLabelView: UIViewRepresentable {
         let font: UIFont?
         let color: UIColor?
         let alignment: NSTextAlignment
+        let lineBreakMode: NSLineBreakMode
+        let parserID: ObjectIdentifier?
+        let hasExpandableConfig: Bool
+        let sizeCategory: ContentSizeCategory
     }
 
     public final class Coordinator {

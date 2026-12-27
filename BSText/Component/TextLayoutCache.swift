@@ -97,11 +97,39 @@ private final class LayoutCacheKey: NSObject {
 public final class BSTextLayoutCache: @unchecked Sendable {
     public static let shared = BSTextLayoutCache()
 
+    private let configLock = NSLock()
+    private var _maxCharacterLength: Int = 6_000
+    private var _isEnabled: Bool = true
+
     /// Maximum UTF-16 length eligible for caching. Very long documents bypass shared caching.
-    public var maxCharacterLength: Int = 6_000
+    public var maxCharacterLength: Int {
+        get {
+            configLock.lock()
+            let value = _maxCharacterLength
+            configLock.unlock()
+            return value
+        }
+        set {
+            configLock.lock()
+            _maxCharacterLength = newValue
+            configLock.unlock()
+        }
+    }
 
     /// Global toggle to enable or disable shared layout caching.
-    public var isEnabled: Bool = true
+    public var isEnabled: Bool {
+        get {
+            configLock.lock()
+            let value = _isEnabled
+            configLock.unlock()
+            return value
+        }
+        set {
+            configLock.lock()
+            _isEnabled = newValue
+            configLock.unlock()
+        }
+    }
 
     private let cache = NSCache<LayoutCacheKey, TextLayout>()
 

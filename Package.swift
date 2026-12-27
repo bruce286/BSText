@@ -35,7 +35,10 @@ let package = Package(
                 .linkedFramework("CoreText"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("UIKit"),
-                .linkedFramework("ImageIO")
+                .linkedFramework("ImageIO"),
+                .linkedFramework("Accelerate"),
+                .linkedFramework("CoreImage"),
+                .linkedFramework("QuartzCore")
             ]
         ),
         .target(
@@ -49,7 +52,10 @@ let package = Package(
         .testTarget(
             name: "BSTextTests",
             dependencies: ["BSText", "BSTextSwiftUI"],
-            path: "Tests/BSTextTests"
+            path: "Tests/BSTextTests",
+            swiftSettings: [
+                .enableExperimentalFeature("StrictConcurrency")
+            ]
         )
     ]
 )

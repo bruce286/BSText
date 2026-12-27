@@ -657,21 +657,21 @@ public class TextUtilities: NSObject {
     
     private final class ScreenScaleStore: @unchecked Sendable {
         static let shared = ScreenScaleStore()
-        private var lock = os_unfair_lock_s()
+        private let lock = NSLock()
         private var scale: CGFloat = 0
 
         func get() -> CGFloat {
-            os_unfair_lock_lock(&lock)
+            lock.lock()
             let current = scale
-            os_unfair_lock_unlock(&lock)
+            lock.unlock()
             return current
         }
 
         func set(_ newScale: CGFloat) {
             guard newScale > 0 else { return }
-            os_unfair_lock_lock(&lock)
+            lock.lock()
             scale = newScale
-            os_unfair_lock_unlock(&lock)
+            lock.unlock()
         }
     }
 

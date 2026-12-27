@@ -272,7 +272,7 @@ public class TextBackedString: NSObject, NSCoding, NSCopying, NSSecureCoding, @u
     
     public required init?(coder aDecoder: NSCoder) {
         super.init()
-        string = aDecoder.decodeObject(forKey: "string") as? String
+        string = aDecoder.decodeObject(of: NSString.self, forKey: "string") as String?
     }
     
     // MARK: - NSCopying
@@ -461,8 +461,24 @@ public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
  */
 public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
     
-    /*/< line style */
-    @objc public var style = TextLineStyle.none
+    /// Raw bitmask combining base line style (0xFF) and dash pattern (0xF00).
+    public var styleRawValue: Int = TextLineStyle.single.rawValue
+    
+    /*/< line style (for ObjC compatibility; prefer `styleOptions` in Swift for combined patterns) */
+    @objc public var style: TextLineStyle {
+        get {
+            TextLineStyle(rawValue: styleRawValue) ?? TextLineStyle(rawValue: styleRawValue & 0xff) ?? .none
+        }
+        set {
+            styleRawValue = newValue.rawValue
+        }
+    }
+    
+    /// Composable line style flags preserving both base style and pattern bits.
+    public var styleOptions: BSTextLineStyleOptions {
+        get { BSTextLineStyleOptions(rawValue: styleRawValue) }
+        set { styleRawValue = newValue.rawValue }
+    }
     
     /*/< line width (nil means automatic width) */
     @objc public var width: NSNumber?
@@ -496,14 +512,14 @@ public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding, @unc
     }
     
     public override init() {
-        self.style = TextLineStyle.single
+        self.styleRawValue = TextLineStyle.single.rawValue
         
         super.init()
     }
     
     // MARK: - NSCoding
     public func encode(with aCoder: NSCoder) {
-        aCoder.encode(style.rawValue, forKey: "style")
+        aCoder.encode(styleRawValue, forKey: "style")
         aCoder.encode(width, forKey: "width")
         aCoder.encode(color, forKey: "color")
         aCoder.encode(shadow, forKey: "shadow")
@@ -512,17 +528,17 @@ public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding, @unc
     public required init?(coder aDecoder: NSCoder) {
         super.init()
         
-        style = TextLineStyle(rawValue: aDecoder.decodeInteger(forKey: "style")) ?? .none
-        width = aDecoder.decodeObject(forKey: "width") as? NSNumber
-        color = aDecoder.decodeObject(forKey: "color") as? UIColor
-        shadow = aDecoder.decodeObject(forKey: "shadow") as? TextShadow
+        styleRawValue = aDecoder.decodeInteger(forKey: "style")
+        width = aDecoder.decodeObject(of: NSNumber.self, forKey: "width")
+        color = aDecoder.decodeObject(of: UIColor.self, forKey: "color")
+        shadow = aDecoder.decodeObject(of: TextShadow.self, forKey: "shadow")
     }
     
     // MARK: - NSCopying
     public func copy(with zone: NSZone? = nil) -> Any {
         
         let one = TextDecoration()
-        one.style = style
+        one.styleRawValue = styleRawValue
         one.width = width
         one.color = color
         one.shadow = shadow?.copy() as? TextShadow
@@ -551,8 +567,24 @@ public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding, @unc
  */
 public class TextBorder: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
     
-    /*/< border line style */
-    @objc public var lineStyle = TextLineStyle.single
+    /// Raw bitmask combining base line style (0xFF) and dash pattern (0xF00).
+    public var lineStyleRawValue: Int = TextLineStyle.single.rawValue
+    
+    /*/< border line style (for ObjC compatibility; prefer `lineStyleOptions` in Swift for combined patterns) */
+    @objc public var lineStyle: TextLineStyle {
+        get {
+            TextLineStyle(rawValue: lineStyleRawValue) ?? TextLineStyle(rawValue: lineStyleRawValue & 0xff) ?? .single
+        }
+        set {
+            lineStyleRawValue = newValue.rawValue
+        }
+    }
+    
+    /// Composable border line style flags preserving both base style and pattern bits.
+    public var lineStyleOptions: BSTextLineStyleOptions {
+        get { BSTextLineStyleOptions(rawValue: lineStyleRawValue) }
+        set { lineStyleRawValue = newValue.rawValue }
+    }
     
     /*/< border line width */
     @objc public var strokeWidth: CGFloat = 0
@@ -605,7 +637,7 @@ public class TextBorder: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
     
     // MARK: - NSCoding
     public func encode(with aCoder: NSCoder) {
-        aCoder.encode(lineStyle.rawValue, forKey: "lineStyle")
+        aCoder.encode(lineStyleRawValue, forKey: "lineStyle")
         aCoder.encode(Float(strokeWidth), forKey: "strokeWidth")
         aCoder.encode(strokeColor, forKey: "strokeColor")
         aCoder.encode(lineJoin.rawValue, forKey: "lineJoin")
@@ -617,20 +649,20 @@ public class TextBorder: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
     
     public required init?(coder aDecoder: NSCoder) {
         super.init()
-        lineStyle = TextLineStyle(rawValue: aDecoder.decodeInteger(forKey: "lineStyle")) ?? .single
+        lineStyleRawValue = aDecoder.decodeInteger(forKey: "lineStyle")
         strokeWidth = CGFloat(aDecoder.decodeFloat(forKey: "strokeWidth"))
-        strokeColor = aDecoder.decodeObject(forKey: "strokeColor") as? UIColor
+        strokeColor = aDecoder.decodeObject(of: UIColor.self, forKey: "strokeColor")
         lineJoin = CGLineJoin(rawValue: aDecoder.decodeInt32(forKey: "lineJoin")) ?? .miter
         insets = aDecoder.decodeUIEdgeInsets(forKey: "insets")
         cornerRadius = CGFloat(aDecoder.decodeFloat(forKey: "cornerRadius"))
-        shadow = aDecoder.decodeObject(forKey: "shadow") as? TextShadow
-        fillColor = aDecoder.decodeObject(forKey: "fillColor") as? UIColor
+        shadow = aDecoder.decodeObject(of: TextShadow.self, forKey: "shadow")
+        fillColor = aDecoder.decodeObject(of: UIColor.self, forKey: "fillColor")
     }
     
     // MARK: - NSCopying
     public func copy(with zone: NSZone? = nil) -> Any {
         let one = TextBorder()
-        one.lineStyle = lineStyle
+        one.lineStyleRawValue = lineStyleRawValue
         one.strokeWidth = strokeWidth
         one.strokeColor = strokeColor
         one.lineJoin = lineJoin
@@ -733,7 +765,7 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
      Key:   Same as CoreText/Text Attribute Name.
      Value: Modify attribute value when highlight (nil for remove attribute).
      */
-    @objc public private(set) var attributes = [NSAttributedString.Key : Any]()
+    @objc public internal(set) var attributes = [NSAttributedString.Key : Any]()
     
     /**
      The user information dictionary, default is nil.

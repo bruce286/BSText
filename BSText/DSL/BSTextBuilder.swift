@@ -862,7 +862,7 @@ public extension BSTextWrapper where Base: BSTextView {
     @discardableResult
     func toggleFontTrait(_ trait: UIFontDescriptor.SymbolicTraits) -> BSTextWrapper<Base> {
         let range = base.selectedRange
-        guard let current = base.attributedText?.mutableCopy() as? NSMutableAttributedString,
+        guard let current = base.attributedText,
               range.location != NSNotFound,
               range.length > 0,
               range.location + range.length <= current.length else {
@@ -878,9 +878,10 @@ public extension BSTextWrapper where Base: BSTextView {
         }
         if let descriptor = sampleFont.fontDescriptor.withSymbolicTraits(traits) {
             let newFont = UIFont(descriptor: descriptor, size: sampleFont.pointSize)
-            current.bs_set(font: newFont, range: range)
-            base.attributedText = current
-            base.selectedRange = range
+            base.performIncrementalEdit(selectedRange: range) { mutable in
+                guard range.location + range.length <= mutable.length else { return }
+                mutable.bs_set(font: newFont, range: range)
+            }
         }
         return self
     }
@@ -888,32 +889,34 @@ public extension BSTextWrapper where Base: BSTextView {
     @discardableResult
     func toggleUnderline() -> BSTextWrapper<Base> {
         let range = base.selectedRange
-        guard let current = base.attributedText?.mutableCopy() as? NSMutableAttributedString,
+        guard let current = base.attributedText,
               range.location != NSNotFound,
               range.length > 0,
               range.location + range.length <= current.length else {
             return self
         }
         let hasUnderline = current.bs_textUnderline(at: range.location) != nil
-        current.bs_set(textUnderline: hasUnderline ? nil : TextDecoration.decoration(with: .single), range: range)
-        base.attributedText = current
-        base.selectedRange = range
+        base.performIncrementalEdit(selectedRange: range) { mutable in
+            guard range.location + range.length <= mutable.length else { return }
+            mutable.bs_set(textUnderline: hasUnderline ? nil : TextDecoration.decoration(with: .single), range: range)
+        }
         return self
     }
 
     @discardableResult
     func toggleStrikethrough() -> BSTextWrapper<Base> {
         let range = base.selectedRange
-        guard let current = base.attributedText?.mutableCopy() as? NSMutableAttributedString,
+        guard let current = base.attributedText,
               range.location != NSNotFound,
               range.length > 0,
               range.location + range.length <= current.length else {
             return self
         }
         let hasStrike = current.bs_textStrikethrough(at: range.location) != nil
-        current.bs_set(textStrikethrough: hasStrike ? nil : TextDecoration.decoration(with: .single), range: range)
-        base.attributedText = current
-        base.selectedRange = range
+        base.performIncrementalEdit(selectedRange: range) { mutable in
+            guard range.location + range.length <= mutable.length else { return }
+            mutable.bs_set(textStrikethrough: hasStrike ? nil : TextDecoration.decoration(with: .single), range: range)
+        }
         return self
     }
 
@@ -921,12 +924,15 @@ public extension BSTextWrapper where Base: BSTextView {
     func insertAttachment(_ component: BSTextComponent) -> BSTextWrapper<Base> {
         let attachmentText = component.asAttributedString()
         let range = base.selectedRange
-        let current = (base.attributedText?.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString()
-        let safeLoc = max(0, min(range.location == NSNotFound ? current.length : range.location, current.length))
-        let safeLen = max(0, min(range.length, current.length - safeLoc))
-        current.replaceCharacters(in: NSRange(location: safeLoc, length: safeLen), with: attachmentText)
-        base.attributedText = current
-        base.selectedRange = NSRange(location: safeLoc + attachmentText.length, length: 0)
+        let currentLength = base.attributedText?.length ?? 0
+        let safeLoc = max(0, min(range.location == NSNotFound ? currentLength : range.location, currentLength))
+        let safeLen = max(0, min(range.length, currentLength - safeLoc))
+        let newSelection = NSRange(location: safeLoc + attachmentText.length, length: 0)
+        base.performIncrementalEdit(selectedRange: newSelection) { mutable in
+            let clampedLoc = max(0, min(safeLoc, mutable.length))
+            let clampedLen = max(0, min(safeLen, mutable.length - clampedLoc))
+            mutable.replaceCharacters(in: NSRange(location: clampedLoc, length: clampedLen), with: attachmentText)
+        }
         return self
     }
 

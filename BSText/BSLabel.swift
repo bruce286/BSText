@@ -1202,6 +1202,12 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     @objc open var adjustsFontForContentSizeCategory: Bool = false {
         didSet {
             if adjustsFontForContentSizeCategory != oldValue {
+                if adjustsFontForContentSizeCategory {
+                    _applyDynamicTypeScalingIfNeeded()
+                } else if let original = _unscaledTextForDynamicType {
+                    innerText = (original.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: original)
+                    _unscaledTextForDynamicType = nil
+                }
                 _setLayoutNeedUpdate()
                 invalidateIntrinsicContentSize()
             }
@@ -1246,11 +1252,16 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             _unscaledTextForDynamicType = innerText.copy() as? NSAttributedString
         }
         guard let source = _unscaledTextForDynamicType, source.length > 0 else { return }
-        let metrics = UIFontMetrics.default
         let scaled = NSMutableAttributedString(attributedString: source)
         let fullRange = NSRange(location: 0, length: scaled.length)
         scaled.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
             guard let font = value as? UIFont else { return }
+            let metrics: UIFontMetrics
+            if let textStyle = font.fontDescriptor.object(forKey: .textStyle) as? UIFont.TextStyle {
+                metrics = UIFontMetrics(forTextStyle: textStyle)
+            } else {
+                metrics = UIFontMetrics.default
+            }
             let baseFont = UIFont(descriptor: font.fontDescriptor, size: font.pointSize)
             let scaledFont = metrics.scaledFont(for: baseFont, compatibleWith: traitCollection)
             scaled.addAttribute(.font, value: scaledFont, range: range)
@@ -1621,7 +1632,8 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         var text_: NSAttributedString = innerText
         var container_: TextContainer? = innerContainer
         let verticalAlignment_: TextVerticalAlignment = textVerticalAlignment
-        let debug_: TextDebugOption? = debugOption
+        let debug_: TextDebugOption? = debugOption?.copy() as? TextDebugOption
+        let traits_: UITraitCollection = traitCollection
         
         let layoutNeedUpdate_ = state.layoutNeedUpdate
         let fadeForAsync_: Bool = displaysAsynchronously && fadeOnAsynchronouslyDisplay
@@ -1697,7 +1709,9 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
                 }
             }
             point = TextUtilities.TextCGPoint(pixelRound: point)
-            drawLayout?.draw(in: context, size: size, point: point, view: nil, layer: nil, debug: debug_, cancel: isCancelled)
+            traits_.performAsCurrent {
+                drawLayout?.draw(in: context, size: size, point: point, view: nil, layer: nil, debug: debug_, cancel: isCancelled)
+            }
         }
         
         task.didDisplay = { [weak self] layer, finished in

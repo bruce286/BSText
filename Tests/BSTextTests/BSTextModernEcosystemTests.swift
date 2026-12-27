@@ -100,6 +100,7 @@ final class BSTextModernEcosystemTests: XCTestCase {
 
     // MARK: - BSLabel Accessibility & Dynamic Type
 
+    @MainActor
     func testBSLabelAccessibilityCustomActionsInvokeHighlight() {
         let label = BSLabel(frame: CGRect(x: 0, y: 0, width: 200, height: 44))
         var tappedSubstring: String?
@@ -120,19 +121,33 @@ final class BSTextModernEcosystemTests: XCTestCase {
         XCTAssertEqual(tappedSubstring, "Terms")
     }
 
+    @MainActor
     func testBSLabelDynamicTypeScalingIsIdempotentAcrossRepeatedCalls() {
         let label = BSLabel(frame: CGRect(x: 0, y: 0, width: 240, height: 80))
-        label.adjustsFontForContentSizeCategory = true
-        label.attributedText = NSAttributedString(string: "Dynamic Type Safe", attributes: [.font: UIFont.systemFont(ofSize: 16)])
+        let baseFont = UIFont.preferredFont(forTextStyle: .body)
+        label.attributedText = NSAttributedString(string: "Dynamic Type Safe", attributes: [.font: baseFont])
 
-        // Repeated scaling must always scale from the unscaled snapshot without throwing.
+        let baselineSize = label.attributedText?.bs_font(at: 0)?.pointSize ?? 0
+        label.adjustsFontForContentSizeCategory = true
+        let scaledOnce = label.attributedText?.bs_font(at: 0)?.pointSize ?? 0
+
+        // Repeated scaling must always scale from the unscaled snapshot (idempotent).
         label._applyDynamicTypeScalingIfNeeded()
         label._applyDynamicTypeScalingIfNeeded()
+        let scaledRepeated = label.attributedText?.bs_font(at: 0)?.pointSize ?? 0
+        XCTAssertEqual(scaledOnce, scaledRepeated, accuracy: 0.01)
+        XCTAssertGreaterThan(scaledOnce, 0)
+
+        // Turning off must restore the unscaled baseline font size.
+        label.adjustsFontForContentSizeCategory = false
+        let restoredSize = label.attributedText?.bs_font(at: 0)?.pointSize ?? 0
+        XCTAssertEqual(restoredSize, baselineSize, accuracy: 0.01)
         XCTAssertEqual(label.text, "Dynamic Type Safe")
     }
 
     // MARK: - SwiftUI Wrappers
 
+    @MainActor
     func testSwiftUIBSLabelViewInitDSLAndSizing() {
         let dslView = BSLabelView {
             "Hello ".bs.color(.label)
@@ -144,31 +159,59 @@ final class BSTextModernEcosystemTests: XCTestCase {
         let host = UIHostingController(rootView: dslView)
         host.view.frame = CGRect(x: 0, y: 0, width: 200, height: 60)
         host.view.layoutIfNeeded()
-        XCTAssertNotNil(host.view)
+        let fitted = host.sizeThatFits(in: CGSize(width: 200, height: 200))
+        XCTAssertGreaterThan(fitted.width, 0)
+        XCTAssertGreaterThan(fitted.height, 0)
 
         var boundText = "Initial"
         let binding = Binding(get: { boundText }, set: { boundText = $0 })
         let editor = BSTextViewWrapper(text: binding)
             .placeholder("Type here...")
             .font(.systemFont(ofSize: 15))
+        let coordinator = editor.makeCoordinator()
+        let tv = BSTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        tv.delegate = coordinator
+        tv.text = "Initial"
+        tv.insertText("!")
+        XCTAssertEqual(boundText, "Initial!")
+
         let editorHost = UIHostingController(rootView: editor)
         editorHost.view.frame = CGRect(x: 0, y: 0, width: 200, height: 100)
         editorHost.view.layoutIfNeeded()
-        XCTAssertNotNil(editorHost.view)
+        XCTAssertGreaterThan(editorHost.sizeThatFits(in: CGSize(width: 200, height: 100)).height, 0)
     }
 
-    func testTextLayoutDrawsNonEmptyBitmapWithCTFontDrawGlyphs() {
+    func testTextLayoutDrawsNonEmptyBitmapWithCTFontDrawGlyphs() throws {
         let text = NSAttributedString(
             string: "Render Check 中文 🚀",
             attributes: [.font: UIFont.systemFont(ofSize: 18), .foregroundColor: UIColor.black]
         )
-        let layout = TextLayout(containerSize: CGSize(width: 240, height: 60), text: text)!
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 60)).image { ctx in
+        let layout = try XCTUnwrap(TextLayout(containerSize: CGSize(width: 240, height: 60), text: text))
+        let size = CGSize(width: 240, height: 60)
+        let width = Int(size.width)
+        let height = Int(size.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        pixels.withUnsafeMutableBytes { ptr in
+            let ctx = CGContext(
+                data: ptr.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.translateBy(x: 0, y: size.height)
+            ctx.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(ctx)
             UIColor.white.setFill()
-            ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 60))
-            layout.draw(in: ctx.cgContext, size: CGSize(width: 240, height: 60), point: .zero, view: nil, layer: nil, debug: nil, cancel: nil)
+            ctx.fill(CGRect(origin: .zero, size: size))
+            layout.draw(in: ctx, size: size, point: .zero, view: nil, layer: nil, debug: nil, cancel: nil)
+            UIGraphicsPopContext()
         }
-        XCTAssertNotNil(image.cgImage)
-        XCTAssertEqual(image.size, CGSize(width: 240, height: 60))
+        let nonWhiteCount = stride(from: 0, to: pixels.count, by: 4).filter { idx in
+            pixels[idx] < 240 || pixels[idx + 1] < 240 || pixels[idx + 2] < 240
+        }.count
+        XCTAssertGreaterThan(nonWhiteCount, 50)
     }
 }

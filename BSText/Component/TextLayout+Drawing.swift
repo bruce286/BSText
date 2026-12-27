@@ -198,15 +198,11 @@ private func TextGetRunsMaxMetric(runs: CFArray, xHeight: UnsafeMutablePointer<C
             }
         }
     }
-    if xHeight.pointee != 0 {
-        xHeight.pointee = maxXHeight
-    }
+    xHeight.pointee = maxXHeight
     if underlinePosition != nil {
         underlinePosition!.pointee = maxUnderlinePos
     }
-    if lineThickness.pointee != 0 {
-        lineThickness.pointee = maxLineThickness
-    }
+    lineThickness.pointee = maxLineThickness
 }
 
 private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: CGSize, isVertical: Bool, runRanges: [TextRunGlyphRange]?, verticalOffset: CGFloat) {
@@ -216,8 +212,14 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
     let runAttrs = CTRunGetAttributes(run) as! [String: AnyObject]
     
     let glyphTransformValue = runAttrs[TextAttribute.textGlyphTransformAttributeName] as? NSValue
+    let resolvedTraits = UITraitCollection.current
+    let dynamicFill = (runAttrs[NSAttributedString.Key.foregroundColor.rawValue] as? UIColor)?.resolvedColor(with: resolvedTraits).cgColor
+    let staticFill = runAttrs[kCTForegroundColorAttributeName as String] as! CGColor?
+    let dynamicStroke = (runAttrs[NSAttributedString.Key.strokeColor.rawValue] as? UIColor)?.resolvedColor(with: resolvedTraits).cgColor
+    let staticStroke = runAttrs[kCTStrokeColorAttributeName as String] as! CGColor?
+    let needsDynamicColorOverride = (dynamicFill != nil && dynamicFill != staticFill) || (dynamicStroke != nil && dynamicStroke != staticStroke)
     
-    if !isVertical && glyphTransformValue == nil {
+    if !isVertical && glyphTransformValue == nil && !needsDynamicColorOverride {
         // draw run
         if !runTextMatrixIsID {
             context.saveGState()
@@ -243,7 +245,7 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
         CTRunGetGlyphs(run, CFRangeMake(0, 0), glyphs)
         CTRunGetPositions(run, CFRangeMake(0, 0), glyphPositions)
         
-        let fillColor = (runAttrs[kCTForegroundColorAttributeName as String] as! CGColor?) ?? UIColor.black.cgColor
+        let fillColor = dynamicFill ?? staticFill ?? UIColor.label.resolvedColor(with: resolvedTraits).cgColor
         let strokeWidth = runAttrs[kCTStrokeWidthAttributeName as String] as? Int ?? 0
         
         context.saveGState()
@@ -253,13 +255,8 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
                 context.setTextDrawingMode(.fill)
             } else {
                 
-                var strokeColor = runAttrs[kCTStrokeColorAttributeName as String] as! CGColor?
-                if strokeColor == nil {
-                    strokeColor = fillColor
-                }
-                if let aColor = strokeColor {
-                    context.setStrokeColor(aColor)
-                }
+                let strokeColor = dynamicStroke ?? staticStroke ?? fillColor
+                context.setStrokeColor(strokeColor)
                 context.setLineWidth(CTFontGetSize(runFont) * CGFloat(abs(Float(strokeWidth) * 0.01)))
                 if strokeWidth > 0 {
                     context.setTextDrawingMode(.stroke)
@@ -328,33 +325,23 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
                 
             } else {
                 if glyphTransformValue != nil {
-                    let runStrIdx = UnsafeMutablePointer<CFIndex>.allocate(capacity: glyphCount + 1)
-                    CTRunGetStringIndices(run, CFRangeMake(0, 0), runStrIdx)
-                    let runStrRange: CFRange = CTRunGetStringRange(run)
-                    (runStrIdx + glyphCount).pointee = runStrRange.location + runStrRange.length
-                    let glyphAdvances = UnsafeMutablePointer<CGSize>.allocate(capacity: glyphCount)
-                    CTRunGetAdvances(run, CFRangeMake(0, 0), glyphAdvances)
                     let glyphTransform: CGAffineTransform = glyphTransformValue!.cgAffineTransformValue
-                    let zeroPoint = UnsafeMutablePointer<CGPoint>.allocate(capacity: 1)
-                    zeroPoint.pointee = CGPoint.zero
+                    var zeroPoint = CGPoint.zero
                 
                     for g in 0..<glyphCount {
                         context.saveGState()
                         do {
-                            context.textMatrix = .identity
                             context.textMatrix = glyphTransform
                             context.textPosition = CGPoint(x: line.position.x + glyphPositions[g].x, y: size.height - (line.position.y + glyphPositions[g].y))
-                            CTFontDrawGlyphs(runFont, glyphs + g, zeroPoint, 1, context)
+                            CTFontDrawGlyphs(runFont, glyphs + g, &zeroPoint, 1, context)
                         }
                         context.restoreGState()
                     }
                     
-                    runStrIdx.deallocate()
-                    glyphAdvances.deallocate()
-                    zeroPoint.deallocate()
-                    
                 } else {
-                    
+                    if !runTextMatrixIsID {
+                        context.textMatrix = context.textMatrix.concatenating(runTextMatrix)
+                    }
                     CTFontDrawGlyphs(runFont, glyphs, glyphPositions, glyphCount, context)
                 }
             }
@@ -366,7 +353,7 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
     }
 }
 
-private func TextSetLinePatternInContext(style: TextLineStyle, width: CGFloat, phase: CGFloat, context: CGContext) {
+private func TextSetLinePatternInContext(styleRawValue: Int, width: CGFloat, phase: CGFloat, context: CGContext) {
     
     context.setLineWidth(width)
     context.setLineCap(CGLineCap.butt)
@@ -374,7 +361,7 @@ private func TextSetLinePatternInContext(style: TextLineStyle, width: CGFloat, p
     let dash: CGFloat = 12
     let dot: CGFloat = 5
     let space: CGFloat = 3
-    let pattern = style.rawValue & 0xf00
+    let pattern = styleRawValue & 0xf00
     if pattern == TextLineStyle.none.rawValue {
         // TextLineStylePatternSolid
         context.setLineDash(phase: phase, lengths: [])
@@ -404,9 +391,10 @@ private func TextDrawBorderRects(context: CGContext, size: CGSize, border: TextB
         return
     }
     
+    let resolvedTraits = UITraitCollection.current
     if let shadow = border.shadow, let color = shadow.color {
         context.saveGState()
-        context.setShadow(offset: shadow.offset, blur: shadow.radius, color: color.cgColor)
+        context.setShadow(offset: shadow.offset, blur: shadow.radius, color: color.resolvedColor(with: resolvedTraits).cgColor)
         context.beginTransparencyLayer(auxiliaryInfo: nil)
     }
     var paths = [UIBezierPath]()
@@ -424,14 +412,15 @@ private func TextDrawBorderRects(context: CGContext, size: CGSize, border: TextB
     }
     if let color = border.fillColor {
         context.saveGState()
-        context.setFillColor(color.cgColor)
+        context.setFillColor(color.resolvedColor(with: resolvedTraits).cgColor)
         for path in paths {
             context.addPath(path.cgPath)
         }
         context.fillPath()
         context.restoreGState()
     }
-    if border.strokeColor != nil && border.lineStyle.rawValue > 0 && border.strokeWidth > 0 {
+    if let strokeColor = border.strokeColor, border.lineStyleRawValue > 0, border.strokeWidth > 0 {
+        let resolvedStrokeColor = strokeColor.resolvedColor(with: resolvedTraits).cgColor
         //-------------------------- single line ------------------------------//
         context.saveGState()
         for path in paths {
@@ -442,10 +431,10 @@ private func TextDrawBorderRects(context: CGContext, size: CGSize, border: TextB
             context.addPath(path.cgPath)
             context.clip(using: .evenOdd)
         }
-        border.strokeColor!.setStroke()
-        TextSetLinePatternInContext(style: border.lineStyle, width: border.strokeWidth, phase: 0, context: context)
+        context.setStrokeColor(resolvedStrokeColor)
+        TextSetLinePatternInContext(styleRawValue: border.lineStyleRawValue, width: border.strokeWidth, phase: 0, context: context)
         var inset: CGFloat = -border.strokeWidth * 0.5
-        if (border.lineStyle.rawValue & 0xff) == TextLineStyle.thick.rawValue {
+        if (border.lineStyleRawValue & 0xff) == TextLineStyle.thick.rawValue {
             inset *= 2
             context.setLineWidth(border.strokeWidth * 2)
         }
@@ -470,7 +459,7 @@ private func TextDrawBorderRects(context: CGContext, size: CGSize, border: TextB
         context.restoreGState()
         
         //------------------------- second line ------------------------------//
-        if (border.lineStyle.rawValue & 0xff) == TextLineStyle.double.rawValue {
+        if (border.lineStyleRawValue & 0xff) == TextLineStyle.double.rawValue {
             
             context.saveGState()
             var inset: CGFloat = -border.strokeWidth * 2
@@ -487,10 +476,8 @@ private func TextDrawBorderRects(context: CGContext, size: CGSize, border: TextB
                 context.addPath(path.cgPath)
                 context.clip(using: .evenOdd)
             }
-            if let aColor = border.strokeColor?.cgColor {
-                context.setStrokeColor(aColor)
-            }
-            TextSetLinePatternInContext(style: border.lineStyle, width: border.strokeWidth, phase: 0, context: context)
+            context.setStrokeColor(resolvedStrokeColor)
+            TextSetLinePatternInContext(styleRawValue: border.lineStyleRawValue, width: border.strokeWidth, phase: 0, context: context)
             context.setLineJoin(border.lineJoin)
             inset = -border.strokeWidth * 2.5
             radiusDelta = border.strokeWidth * 2
@@ -516,9 +503,9 @@ private func TextDrawBorderRects(context: CGContext, size: CGSize, border: TextB
     }
 }
 
-private func TextDrawLineStyle(context: CGContext, length: CGFloat, lineWidth: CGFloat, style: TextLineStyle, position: CGPoint, color: CGColor, isVertical: Bool) {
+private func TextDrawLineStyle(context: CGContext, length: CGFloat, lineWidth: CGFloat, styleRawValue: Int, position: CGPoint, color: CGColor, isVertical: Bool) {
     
-    let styleBase = style.rawValue & 0xff
+    let styleBase = styleRawValue & 0xff
     if styleBase == 0 {
         return
     }
@@ -547,7 +534,7 @@ private func TextDrawLineStyle(context: CGContext, length: CGFloat, lineWidth: C
             
             context.setStrokeColor(color)
             
-            TextSetLinePatternInContext(style: style, width: lineWidth, phase: position.y, context: context)
+            TextSetLinePatternInContext(styleRawValue: styleRawValue, width: lineWidth, phase: position.y, context: context)
             context.setLineWidth(w)
             if styleBase == TextLineStyle.single.rawValue {
                 context.move(to: CGPoint(x: x, y: y1))
@@ -586,7 +573,7 @@ private func TextDrawLineStyle(context: CGContext, length: CGFloat, lineWidth: C
                 y = position.y
             }
             context.setStrokeColor(color)
-            TextSetLinePatternInContext(style: style, width: lineWidth, phase: position.x, context: context)
+            TextSetLinePatternInContext(styleRawValue: styleRawValue, width: lineWidth, phase: position.x, context: context)
             context.setLineWidth(w)
             if styleBase == TextLineStyle.single.rawValue {
                 context.move(to: CGPoint(x: x1, y: y))
@@ -894,6 +881,10 @@ private func TextDrawDecoration(_ layout: TextLayout, context: CGContext, size: 
         }
         let runs = CTLineGetGlyphRuns(line.ctLine!)
         let rMax = CFArrayGetCount(runs)
+        var xHeight: CGFloat = 0
+        var underlinePosition: CGFloat = 0
+        var lineThickness: CGFloat = 0
+        var metricsComputed = false
         for r in 0..<rMax {
             let run = unsafeBitCast(CFArrayGetValueAtIndex(runs, r), to: CTRun.self)
             let glyphCount = CTRunGetGlyphCount(run)
@@ -905,10 +896,10 @@ private func TextDrawDecoration(_ layout: TextLayout, context: CGContext, size: 
             let strikethrough = attrs?[TextAttribute.textStrikethroughAttributeName] as? TextDecoration
             var needDrawUnderline = false
             var needDrawStrikethrough = false
-            if (type.rawValue & TextDecorationType.underline.rawValue) != 0 && underline?.style.rawValue ?? 0 > 0 {
+            if (type.rawValue & TextDecorationType.underline.rawValue) != 0 && (underline?.styleRawValue ?? 0) > 0 {
                 needDrawUnderline = true
             }
-            if (type.rawValue & TextDecorationType.strikethrough.rawValue) != 0 && strikethrough?.style.rawValue ?? 0 > 0 {
+            if (type.rawValue & TextDecorationType.strikethrough.rawValue) != 0 && (strikethrough?.styleRawValue ?? 0) > 0 {
                 needDrawStrikethrough = true
             }
             if !needDrawUnderline && !needDrawStrikethrough {
@@ -923,10 +914,10 @@ private func TextDrawDecoration(_ layout: TextLayout, context: CGContext, size: 
             if TextUtilities.textIsLinebreakString((runStr)) {
                 continue // may need more checks...
             }
-            var xHeight: CGFloat = 0
-            var underlinePosition: CGFloat = 0
-            var lineThickness: CGFloat = 0
-            TextGetRunsMaxMetric(runs: runs, xHeight: &xHeight, underlinePosition: &underlinePosition, lineThickness: &lineThickness)
+            if !metricsComputed {
+                TextGetRunsMaxMetric(runs: runs, xHeight: &xHeight, underlinePosition: &underlinePosition, lineThickness: &lineThickness)
+                metricsComputed = true
+            }
             var underlineStart = CGPoint.zero
             var strikethroughStart = CGPoint.zero
             var length: CGFloat = 0
@@ -948,76 +939,71 @@ private func TextDrawDecoration(_ layout: TextLayout, context: CGContext, size: 
                 length = CGFloat(CTRunGetTypographicBounds(run, CFRangeMake(0, 0), nil, nil, nil))
             }
             
-            if needDrawUnderline {
+            let resolvedTraits = UITraitCollection.current
+            if needDrawUnderline, let underline = underline {
+                let color: CGColor = underline.color?.resolvedColor(with: resolvedTraits).cgColor
+                    ?? (attrs?[NSAttributedString.Key.foregroundColor] as? UIColor)?.resolvedColor(with: resolvedTraits).cgColor
+                    ?? (attrs?[kCTForegroundColorAttributeName] as! CGColor?)
+                    ?? UIColor.label.resolvedColor(with: resolvedTraits).cgColor
                 
-                var color = underline?.color?.cgColor
-                if color == nil {
-                    if let aName = attrs?[kCTForegroundColorAttributeName] as! CGColor? {
-                        color = aName
-                    }
-                }
-                
-                let thickness = (underline?.width != nil) ? CGFloat(underline!.width!.floatValue) : lineThickness
-                var shadow = underline?.shadow
-                while shadow != nil {
-                    if shadow!.color == nil {
-                        shadow = shadow?.subShadow
+                let thickness = underline.width.map { CGFloat($0.floatValue) } ?? lineThickness
+                var shadow = underline.shadow
+                while let currentShadow = shadow {
+                    guard let shadowColor = currentShadow.color else {
+                        shadow = currentShadow.subShadow
                         continue
                     }
                     let offsetAlterX: CGFloat = size.width + 0xffff
                     context.saveGState()
                     do {
-                        var offset = shadow!.offset
+                        var offset = currentShadow.offset
                         offset.width -= offsetAlterX
                         context.saveGState()
                         do {
-                            context.setShadow(offset: offset, blur: shadow!.radius, color: shadow!.color!.cgColor)
-                            context.setBlendMode(shadow!.blendMode)
+                            context.setShadow(offset: offset, blur: currentShadow.radius, color: shadowColor.resolvedColor(with: resolvedTraits).cgColor)
+                            context.setBlendMode(currentShadow.blendMode)
                             context.translateBy(x: offsetAlterX, y: 0)
-                            TextDrawLineStyle(context: context, length: length, lineWidth: thickness, style: underline!.style, position: underlineStart, color: color!, isVertical: isVertical)
+                            TextDrawLineStyle(context: context, length: length, lineWidth: thickness, styleRawValue: underline.styleRawValue, position: underlineStart, color: color, isVertical: isVertical)
                         }
                         context.restoreGState()
                     }
                     context.restoreGState()
-                    shadow = shadow?.subShadow
+                    shadow = currentShadow.subShadow
                 }
-                TextDrawLineStyle(context: context, length: length, lineWidth: thickness, style: underline!.style, position: underlineStart, color: color!, isVertical: isVertical)
+                TextDrawLineStyle(context: context, length: length, lineWidth: thickness, styleRawValue: underline.styleRawValue, position: underlineStart, color: color, isVertical: isVertical)
             }
             
-            if needDrawStrikethrough {
-                var color = strikethrough?.color?.cgColor
+            if needDrawStrikethrough, let strikethrough = strikethrough {
+                let color: CGColor = strikethrough.color?.resolvedColor(with: resolvedTraits).cgColor
+                    ?? (attrs?[NSAttributedString.Key.foregroundColor] as? UIColor)?.resolvedColor(with: resolvedTraits).cgColor
+                    ?? (attrs?[kCTForegroundColorAttributeName] as! CGColor?)
+                    ?? UIColor.label.resolvedColor(with: resolvedTraits).cgColor
                 
-                if color == nil {
-                    if let aName = (attrs?[kCTForegroundColorAttributeName]) as! CGColor? {
-                        color = aName
-                    }
-                }
-                
-                let thickness = (strikethrough?.width != nil) ? CGFloat((strikethrough!.width?.floatValue)!) : lineThickness
-                var shadow = strikethrough?.shadow
-                while shadow != nil {
-                    if shadow?.color == nil {
-                        shadow = shadow?.subShadow
+                let thickness = strikethrough.width.map { CGFloat($0.floatValue) } ?? lineThickness
+                var shadow = strikethrough.shadow
+                while let currentShadow = shadow {
+                    guard let shadowColor = currentShadow.color else {
+                        shadow = currentShadow.subShadow
                         continue
                     }
                     let offsetAlterX: CGFloat = size.width + 0xffff
                     context.saveGState()
                     do {
-                        var offset: CGSize? = shadow?.offset
-                        offset?.width -= offsetAlterX
+                        var offset = currentShadow.offset
+                        offset.width -= offsetAlterX
                         context.saveGState()
                         do {
-                            context.setShadow(offset: offset!, blur: (shadow?.radius)!, color: shadow?.color?.cgColor)
-                            context.setBlendMode((shadow?.blendMode)!)
+                            context.setShadow(offset: offset, blur: currentShadow.radius, color: shadowColor.resolvedColor(with: resolvedTraits).cgColor)
+                            context.setBlendMode(currentShadow.blendMode)
                             context.translateBy(x: offsetAlterX, y: 0)
-                            TextDrawLineStyle(context: context, length: length, lineWidth: thickness, style: strikethrough!.style, position: strikethroughStart, color: color!, isVertical: isVertical)
+                            TextDrawLineStyle(context: context, length: length, lineWidth: thickness, styleRawValue: strikethrough.styleRawValue, position: strikethroughStart, color: color, isVertical: isVertical)
                         }
                         context.restoreGState()
                     }
                     context.restoreGState()
-                    shadow = shadow?.subShadow
+                    shadow = currentShadow.subShadow
                 }
-                TextDrawLineStyle(context: context, length: length, lineWidth: thickness, style: strikethrough!.style, position: strikethroughStart, color: color!, isVertical: isVertical)
+                TextDrawLineStyle(context: context, length: length, lineWidth: thickness, styleRawValue: strikethrough.styleRawValue, position: strikethroughStart, color: color, isVertical: isVertical)
             }
         }
     }

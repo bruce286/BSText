@@ -25,6 +25,22 @@ private final class LegacyCGColorPayload: NSObject, NSCoding {
     }
 }
 
+private final class FailureCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func increment() {
+        lock.lock()
+        value += 1
+        lock.unlock()
+    }
+    var count: Int {
+        lock.lock()
+        let v = value
+        lock.unlock()
+        return v
+    }
+}
+
 @MainActor
 private final class UndoSpyTextViewDelegate: NSObject, TextViewDelegate {
     var didChangeCount = 0
@@ -138,8 +154,7 @@ final class BSTextP2ArchitectureTests: XCTestCase {
         source.addAttribute(NSAttributedString.Key(rawValue: kCTRubyAnnotationAttributeName as String), value: makeSampleRubyAnnotation(), range: fullRange)
         let data = TextArchiver.archivedData(withRootObject: source)
 
-        let lock = NSLock()
-        var failures = 0
+        let failureBox = FailureCounter()
         DispatchQueue.concurrentPerform(iterations: 20) { _ in
             autoreleasepool {
                 guard let decoded = TextUnarchiver.unarchiveObject(with: data) as? NSAttributedString,
@@ -150,14 +165,12 @@ final class BSTextP2ArchitectureTests: XCTestCase {
                       CFGetTypeID(delegate as CFTypeRef) == CTRunDelegateGetTypeID(),
                       let ruby = decoded.attribute(NSAttributedString.Key(rawValue: kCTRubyAnnotationAttributeName as String), at: 0, effectiveRange: nil),
                       CFGetTypeID(ruby as CFTypeRef) == CTRubyAnnotationGetTypeID() else {
-                    lock.lock()
-                    failures += 1
-                    lock.unlock()
+                    failureBox.increment()
                     return
                 }
             }
         }
-        XCTAssertEqual(failures, 0)
+        XCTAssertEqual(failureBox.count, 0)
     }
 
     func testDeltaUndoStackMinimalDiffMultiRunSuffixAndAttributeOnlyEdit() throws {

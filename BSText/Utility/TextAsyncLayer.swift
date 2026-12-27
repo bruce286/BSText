@@ -10,7 +10,7 @@ import UIKit
 import os.lock
 
 private final class RenderQueueSelector: @unchecked Sendable {
-    private var lock = os_unfair_lock_s()
+    private let lock = NSLock()
     private var counter: UInt32 = 0
     private let queues: [DispatchQueue]
 
@@ -25,10 +25,10 @@ private final class RenderQueueSelector: @unchecked Sendable {
     }
 
     func next() -> DispatchQueue {
-        os_unfair_lock_lock(&lock)
+        lock.lock()
         let current = counter
         counter = counter &+ 1
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
         return queues[Int(current % UInt32(queues.count))]
     }
 }
@@ -155,12 +155,14 @@ public class TextAsyncLayer: CALayer {
             
             let selfBox = UncheckedLayerBox(self)
             let colorBox = UncheckedColorBox(tmpbackgroundColor)
-            let taskBox = task
+            let displayBlock = task?.display
+            let didDisplayBlock = task?.didDisplay
+            let taskSnapshot = DisplayTaskSnapshot(display: displayBlock, didDisplay: didDisplayBlock)
             TextAsyncLayerGetDisplayQueue().async {
                 if isCancelled() {
                     DispatchQueue.main.async {
                         guard let layer = selfBox.layer else { return }
-                        taskBox?.didDisplay?(layer, false)
+                        taskSnapshot.didDisplay?(layer, false)
                     }
                     return
                 }
@@ -186,13 +188,13 @@ public class TextAsyncLayer: CALayer {
                         }
                         context.restoreGState()
                     }
-                    taskBox?.display?(context, size, isCancelled)
+                    taskSnapshot.display?(context, size, isCancelled)
                 }
                 let renderedCGImage = image.cgImage
                 if isCancelled() {
                     DispatchQueue.main.async {
                         guard let layer = selfBox.layer else { return }
-                        taskBox?.didDisplay?(layer, false)
+                        taskSnapshot.didDisplay?(layer, false)
                     }
                     return
                 }
@@ -200,10 +202,10 @@ public class TextAsyncLayer: CALayer {
                 DispatchQueue.main.async {
                     guard let layer = selfBox.layer else { return }
                     if isCancelled() {
-                        taskBox?.didDisplay?(layer, false)
+                        taskSnapshot.didDisplay?(layer, false)
                     } else {
                         layer.contents = cgImageBox.image
-                        taskBox?.didDisplay?(layer, true)
+                        taskSnapshot.didDisplay?(layer, true)
                     }
                 }
             }
@@ -266,6 +268,11 @@ private final class UncheckedColorBox: @unchecked Sendable {
     init(_ color: CGColor?) { self.color = color }
 }
 
+private struct DisplayTaskSnapshot: @unchecked Sendable {
+    let display: ((_ context: CGContext?, _ size: CGSize, _ isCancelled: @escaping () -> Bool) -> Void)?
+    let didDisplay: ((_ layer: CALayer, _ finished: Bool) -> Void)?
+}
+
 private final class UncheckedImageBox: @unchecked Sendable {
     let image: CGImage?
     init(_ image: CGImage?) { self.image = image }
@@ -310,24 +317,24 @@ public class TextAsyncLayerDisplayTask: NSObject, @unchecked Sendable {
 
 /// A thread-safe incrementing counter with reference semantics so async cancellation observes updates.
 internal final class TextSentinel: @unchecked Sendable {
-    private var lock = os_unfair_lock_s()
+    private let lock = NSLock()
     private var _value: Int32 = 0
     
     /// Returns the current value of the counter.
     internal var value: Int32 {
-        os_unfair_lock_lock(&lock)
+        lock.lock()
         let v = _value
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
         return v
     }
     
     /// Increase the value atomically and return the new value.
     @discardableResult
     internal func increase() -> Int32 {
-        os_unfair_lock_lock(&lock)
+        lock.lock()
         _value = _value &+ 1
         let v = _value
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
         return v
     }
 }

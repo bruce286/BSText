@@ -92,7 +92,7 @@ All Same as [YYText](https://github.com/ibireme/YYText)
     </tr>
     <tr>
       <td><img src="https://raw.github.com/a1049145827/BSText/master/Attributes/CoreText and TextKit/Strikethrough.png" width="200"></td>
-      <td>TextStrickthrough</td>
+      <td>TextStrikethrough</td>
       <td>TextDecoration</td>
     </tr>
     <tr>
@@ -245,8 +245,8 @@ textView.frame = ...
 textView.font = ...
 textView.textColor = ...
 textView.dataDetectorTypes = ...
-textView.placeHolderText = ...
-textView.placeHolderTextColor = ...
+textView.placeholderText = ...
+textView.placeholderTextColor = ...
 textView.delegate = ...
 ```
 
@@ -292,7 +292,7 @@ let border = TextBorder.border(with: UIColor.gray, cornerRadius: 3)
 
 let highlight = TextHighlight()
 highlight.color = .white
-highlight.backgroundBorder = highlightBorder
+highlight.backgroundBorder = border
 highlight.tapAction = { (containerView, text, range, rect) in
     print("tap text range:...")
     // you can also set the action handler to BSLabel or BSTextView.
@@ -411,7 +411,7 @@ guard let layout = TextLayout(container: container, text: text) else {
     return
 }
 let label = BSLabel()
-label.size = layout.textBoundingSize
+label.frame.size = layout.textBoundingSize
 label.textLayout = layout
 ```
 
@@ -605,6 +605,16 @@ end
    - UniformTypeIdentifiers (weak-linked for iOS 13)
 4. Import `BSText` (and `BSTextSwiftUI` if using SwiftUI wrappers).
 
+### Migration Guide (1.x → 2.0)
+
+| 1.x | 2.0 | Notes |
+| --- | --- | --- |
+| `pod 'BSText'` (pulled `YYImage`) | `pod 'BSText'` (zero deps) or `pod 'BSText/YYImage'` | Default animated/async images use `ImageIO` (`BSTextDefaultImageLoader`); SwiftPM users conform their loader to `BSTextImageLoader`. |
+| `text.length` / `text.ranges(of:)` | `text.bs.utf16Length` / `text.bs.ranges(of:)` | Legacy unprefixed `StringExtension` helpers are deprecated. |
+| `bs_set(color:range:)` | `.bs.color(...)` / `BSAttributedText { ... }` | `bs_*` remains supported; `.bs` DSL uses single-buffer building. |
+| `TextLineStyle` (single enum) | `BSTextLineStyleOptions` (`OptionSet`) | Preserves combinations such as `[.single, .patternDash]`. |
+| `textView.attributedText = ...` for formatting | `textView.bs.toggleFontTrait(...)` / `performIncrementalEdit(_:)` | Preserves Undo/Redo stack and selection cleanly. |
+
 ### Requirements
 
 `iOS 13.0+`, `Swift 5.9+`, `Xcode 15+`.
@@ -702,7 +712,7 @@ BSText is released under the MIT license. See LICENSE file for details.
     </tr>
     <tr>
       <td><img src="https://raw.github.com/a1049145827/BSText/master/Attributes/CoreText and TextKit/Strikethrough.png" width="200"></td>
-      <td>TextStrickthrough</td>
+      <td>TextStrikethrough</td>
       <td>TextDecoration</td>
     </tr>
     <tr>
@@ -857,8 +867,8 @@ textView.frame = ...
 textView.font = ...
 textView.textColor = ...
 textView.dataDetectorTypes = ...
-textView.placeHolderText = ...
-textView.placeHolderTextColor = ...
+textView.placeholderText = ...
+textView.placeholderTextColor = ...
 textView.delegate = ...
 
 ```
@@ -907,7 +917,7 @@ let border = TextBorder.border(with: UIColor.gray, cornerRadius: 3)
 
 let highlight = TextHighlight()
 highlight.color = .white
-highlight.backgroundBorder = highlightBorder
+highlight.backgroundBorder = border
 highlight.tapAction = { (containerView, text, range, rect) in
     print("tap text range:...")
     // 你也可以把事件回调放到 BSLabel 和 BSTextView 来处理。
@@ -1032,7 +1042,7 @@ guard let layout = TextLayout(container: container, text: text) else {
     return
 }
 let label = BSLabel()
-label.size = layout.textBoundingSize
+label.frame.size = layout.textBoundingSize
 label.textLayout = layout
 
 ```
@@ -1175,6 +1185,16 @@ end
    - ImageIO
    - UniformTypeIdentifiers（兼容 iOS 13 时设为 Optional）
 4. 导入模块 `import BSText`（使用 SwiftUI 封装时导入 `BSTextSwiftUI`）。
+
+### 从 1.x 升级至 2.0
+
+| 1.x 写法 | 2.0 推荐写法 | 说明 |
+| --- | --- | --- |
+| `pod 'BSText'`（强依赖 `YYImage`） | `pod 'BSText'`（零外部依赖）或 `pod 'BSText/YYImage'` | 默认动图/异步图改用 `ImageIO`（`BSTextDefaultImageLoader`）；SwiftPM 用户可通过实现 `BSTextImageLoader` 接入三方图片库。 |
+| `text.length` / `text.ranges(of:)` | `text.bs.utf16Length` / `text.bs.ranges(of:)` | 旧版无前缀 `StringExtension` 辅助方法已标记弃用。 |
+| `bs_set(color:range:)` | `.bs.color(...)` / `BSAttributedText { ... }` | 兼容旧 `bs_*`；新 `.bs` DSL 为单缓冲构建。 |
+| `TextLineStyle`（单值枚举） | `BSTextLineStyleOptions`（`OptionSet`） | 支持保留 `[.single, .patternDash]` 等组合线型。 |
+| `textView.attributedText = ...` 做局部格式化 | `textView.bs.toggleFontTrait(...)` / `performIncrementalEdit(_:)` | 保留 Undo/Redo 历史与选区。 |
 
 # 系统要求
 

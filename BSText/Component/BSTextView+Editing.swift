@@ -46,9 +46,54 @@ extension BSTextView {
     @objc
     internal func _pasteboardChanged() {
         if state.showingMenu {
-            let menu = UIMenuController.shared
-            menu.update()
+            if #available(iOS 16.0, *) {
+                // UIEditMenuInteraction refreshes menu items automatically.
+            } else {
+                UIMenuController.shared.update()
+            }
         }
+    }
+
+    /// Applies a mutation directly to the backing attributed text as a delta undo/redo step
+    /// instead of resetting the entire undo history.
+    public func performIncrementalEdit(selectedRange newSelection: NSRange? = nil, _ mutation: (NSMutableAttributedString) -> Void) {
+        _saveToUndoStack()
+        _resetRedoStack()
+
+        state.selectedWithoutEdit = false
+        state.deleteConfirm = false
+        _endTouchTracking()
+        _hideMenu()
+
+        _inputDelegate?.selectionWillChange(self)
+        _inputDelegate?.textWillChange(self)
+
+        mutation(_innerText)
+        _parseText()
+
+        let targetSelection = newSelection ?? _selectedTextRange.asRange
+        let safeLoc = max(0, min(targetSelection.location == NSNotFound ? _innerText.length : targetSelection.location, _innerText.length))
+        let safeLen = max(0, min(targetSelection.length, _innerText.length - safeLoc))
+        _selectedTextRange = TextRange(range: NSRange(location: safeLoc, length: safeLen))
+
+        if _innerText.length > 0 {
+            let attrIndex = max(0, min(safeLoc > 0 ? safeLoc - 1 : 0, _innerText.length - 1))
+            _typingAttributesHolder.bs_attributes = _innerText.bs_attributes(at: attrIndex)
+        }
+
+        _inputDelegate?.textDidChange(self)
+        _inputDelegate?.selectionDidChange(self)
+
+        _updateOuterProperties()
+        _updateLayout()
+        _updateSelectionView()
+        if isFirstResponder {
+            _scrollRangeToVisible(_selectedTextRange)
+        }
+        _outerDelegate?.textViewDidChange?(self)
+        NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidChangeNotification), object: self)
+
+        _saveToUndoStack()
     }
     
     /// Whether the position is valid (not out of bounds).

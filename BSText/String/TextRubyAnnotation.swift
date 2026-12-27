@@ -80,27 +80,30 @@ public class TextRubyAnnotation: NSObject, NSCopying, NSCoding, NSSecureCoding, 
      The returned value should be release after used.
      */
     @objc public func ctRubyAnnotation() -> CTRubyAnnotation? {
-        
-        let hiragana = (textBefore ?? "") as CFString
-        let count = Int(CTRubyPosition.count.rawValue)
-        let furigana: UnsafeMutablePointer<CFTypeRef> = UnsafeMutablePointer<CFTypeRef>.allocate(capacity: count)
-        furigana.initialize(repeating: ("" as CFString), count: count)
-        defer {
-            furigana.deinitialize(count: count)
-            furigana.deallocate()
+        let beforeCF = textBefore.map { $0 as CFString }
+        let afterCF = textAfter.map { $0 as CFString }
+        let interCF = textInterCharacter.map { $0 as CFString }
+        let inlineCF = textInline.map { $0 as CFString }
+
+        var textArray: [Unmanaged<CFString>?] = Array(repeating: nil, count: Int(CTRubyPosition.count.rawValue))
+        if let s = beforeCF {
+            textArray[Int(CTRubyPosition.before.rawValue)] = Unmanaged.passUnretained(s)
+        }
+        if let s = afterCF {
+            textArray[Int(CTRubyPosition.after.rawValue)] = Unmanaged.passUnretained(s)
+        }
+        if let s = interCF {
+            textArray[Int(CTRubyPosition.interCharacter.rawValue)] = Unmanaged.passUnretained(s)
+        }
+        if let s = inlineCF {
+            textArray[Int(CTRubyPosition.inline.rawValue)] = Unmanaged.passUnretained(s)
         }
 
-        furigana[Int(CTRubyPosition.before.rawValue)] = hiragana
-        furigana[Int(CTRubyPosition.after.rawValue)] = (textAfter ?? "") as CFString
-        furigana[Int(CTRubyPosition.interCharacter.rawValue)] = (textInterCharacter ?? "") as CFString
-        furigana[Int(CTRubyPosition.inline.rawValue)] = (textInline ?? "") as CFString
-
-        var ruby: CTRubyAnnotation!
-        furigana.withMemoryRebound(to: Optional<Unmanaged<CFString>>.self, capacity: 4) { ptr in
-            ruby = CTRubyAnnotationCreate(alignment, overhang, sizeFactor, ptr)
+        return withExtendedLifetime((beforeCF, afterCF, interCF, inlineCF)) {
+            textArray.withUnsafeMutableBufferPointer { buf in
+                CTRubyAnnotationCreate(alignment, overhang, sizeFactor, buf.baseAddress!)
+            }
         }
-        
-        return ruby
     }
     
     // MARK: - NSCopying
@@ -132,10 +135,10 @@ public class TextRubyAnnotation: NSObject, NSCopying, NSCoding, NSSecureCoding, 
         alignment = CTRubyAlignment(rawValue: UInt8(truncatingIfNeeded: aDecoder.decodeInt32(forKey: "alignment"))) ?? .auto
         overhang = CTRubyOverhang(rawValue: UInt8(truncatingIfNeeded: aDecoder.decodeInt32(forKey: "overhang"))) ?? .auto
         sizeFactor = CGFloat(aDecoder.decodeFloat(forKey: "sizeFactor"))
-        textBefore = aDecoder.decodeObject(forKey: "textBefore") as? String
-        textAfter = aDecoder.decodeObject(forKey: "textAfter") as? String
-        textInterCharacter = aDecoder.decodeObject(forKey: "textInterCharacter") as? String
-        textInline = aDecoder.decodeObject(forKey: "textInline") as? String
+        textBefore = aDecoder.decodeObject(of: NSString.self, forKey: "textBefore") as String?
+        textAfter = aDecoder.decodeObject(of: NSString.self, forKey: "textAfter") as String?
+        textInterCharacter = aDecoder.decodeObject(of: NSString.self, forKey: "textInterCharacter") as String?
+        textInline = aDecoder.decodeObject(of: NSString.self, forKey: "textInline") as String?
     }
     
     // MARK: - NSSecureCoding

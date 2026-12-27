@@ -27,7 +27,7 @@ import UIKit
 
 private final class DebugOptionStore: @unchecked Sendable {
     static let shared = DebugOptionStore()
-    let lock = DispatchSemaphore(value: 1)
+    let lock = NSLock()
     let targets = NSPointerArray.weakObjects()
     var sharedOption: TextDebugOption = TextDebugOption()
 }
@@ -37,16 +37,17 @@ private final class DebugOptionStore: @unchecked Sendable {
     @objc public static var shared: TextDebugOption {
         get {
             let store = DebugOptionStore.shared
-            store.lock.wait()
-            let option = store.sharedOption
-            store.lock.signal()
+            store.lock.lock()
+            let option = store.sharedOption.copy() as! TextDebugOption
+            store.lock.unlock()
             return option
         }
         set {
             let store = DebugOptionStore.shared
-            store.lock.wait()
-            store.sharedOption = newValue
-            store.lock.signal()
+            let snapshot = newValue.copy() as! TextDebugOption
+            store.lock.lock()
+            store.sharedOption = snapshot
+            store.lock.unlock()
         }
     }
     
@@ -141,9 +142,9 @@ private final class DebugOptionStore: @unchecked Sendable {
     @objc(addDebugTarget:)
     public class func add(_ target: TextDebugTarget?) {
         let store = DebugOptionStore.shared
-        store.lock.wait()
+        store.lock.lock()
         store.targets.addObject(target)
-        store.lock.signal()
+        store.lock.unlock()
     }
     
     /**
@@ -154,7 +155,7 @@ private final class DebugOptionStore: @unchecked Sendable {
     @objc(removeDebugTarget:)
     public class func remove(_ target: TextDebugTarget?) {
         let store = DebugOptionStore.shared
-        store.lock.wait()
+        store.lock.lock()
         for i in (0..<store.targets.count).reversed() {
             if let obj = store.targets.object(at: i) as? TextDebugTarget,
                obj === target {
@@ -162,7 +163,7 @@ private final class DebugOptionStore: @unchecked Sendable {
                 break
             }
         }
-        store.lock.signal()
+        store.lock.unlock()
     }
     
     /**
@@ -187,15 +188,16 @@ private final class DebugOptionStore: @unchecked Sendable {
     @objc public class func setSharedDebugOption(_ option: TextDebugOption) {
         assert(Thread.isMainThread, "This method must be called on the main thread")
         
+        let snapshot = option.copy() as! TextDebugOption
         let store = DebugOptionStore.shared
-        store.lock.wait()
-        store.sharedOption = option
+        store.lock.lock()
+        store.sharedOption = snapshot
         store.targets.compact()
         let liveTargets = store.targets.allObjects.compactMap { $0 as? TextDebugTarget }
-        store.lock.signal()
+        store.lock.unlock()
         
         for target in liveTargets {
-            target.debugOption = option
+            target.debugOption = snapshot.copy() as? TextDebugOption
         }
     }
 }

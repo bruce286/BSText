@@ -7,7 +7,7 @@ target 'BSTextDemo' do
   use_frameworks!
 
 def common
-    pod 'BSText', :path => "../BSText.podspec"
+    pod 'BSText/YYImage', :path => "../BSText.podspec"
     pod 'YYWebImage'
 end
 

@@ -50,6 +50,7 @@
 		A1B2C3D42C0000010000000D /* BSTextView+Interaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000D /* BSTextView+Interaction.swift */; };
 		A1B2C3D42C0000010000000E /* BSTextView+Editing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000E /* BSTextView+Editing.swift */; };
 		A1B2C3D42C0000010000000F /* BSTextView+TextInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000F /* BSTextView+TextInput.swift */; };
+		A1B2C3D42C00000100000010 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000010 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -109,7 +110,7 @@
 		A1B2C3D42C0000020000000D /* BSTextView+Interaction.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "BSTextView+Interaction.swift"; sourceTree = "<group>"; };
 		A1B2C3D42C0000020000000E /* BSTextView+Editing.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "BSTextView+Editing.swift"; sourceTree = "<group>"; };
 		A1B2C3D42C0000020000000F /* BSTextView+TextInput.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "BSTextView+TextInput.swift"; sourceTree = "<group>"; };
-		32F1FE2D21C8A8CF003296A6 /* YYImage.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = YYImage.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1B2C3D42C00000200000010 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = PrivacyInfo.xcprivacy; path = ../../BSText/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -160,6 +161,7 @@
 				A1B2C3D42C00000300000001 /* DSL */,
 				32D23F7A2227A3EC005CFC57 /* String */,
 				32D23F892227A3EC005CFC57 /* Utility */,
+				A1B2C3D42C00000200000010 /* PrivacyInfo.xcprivacy */,
 				32190722217D9E48005E7EAF /* Info.plist */,
 			);
 			path = BSText;
@@ -247,7 +249,6 @@
 		32F1FE2C21C8A8CF003296A6 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				32F1FE2D21C8A8CF003296A6 /* YYImage.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -274,7 +275,6 @@
 				3219071A217D9E48005E7EAF /* Sources */,
 				3219071B217D9E48005E7EAF /* Frameworks */,
 				3219071C217D9E48005E7EAF /* Resources */,
-				3238936E21F828BC005261C5 /* ShellScript */,
 			);
 			buildRules = (
 			);
@@ -347,6 +347,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1B2C3D42C00000100000010 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -358,26 +359,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
-
-/* Begin PBXShellScriptBuildPhase section */
-		3238936E21F828BC005261C5 /* ShellScript */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 8;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 1;
-			shellPath = /bin/sh;
-			shellScript = "if [ \"${ACTION}\" = \"build\" ]\nthen\nINSTALL_DIR=${SRCROOT}/Products/${PROJECT_NAME}.framework\nDEVICE_DIR=${BUILD_ROOT}/${CONFIGURATION}-iphoneos/${PROJECT_NAME}.framework\nSIMULATOR_DIR=${BUILD_ROOT}/${CONFIGURATION}-iphonesimulator/${PROJECT_NAME}.framework\nif [ -d \"${INSTALL_DIR}\" ]\nthen\nrm -rf \"${INSTALL_DIR}\"\nfi\nmkdir -p \"${INSTALL_DIR}\"\ncp -R \"${DEVICE_DIR}/\" \"${INSTALL_DIR}/\"\n#ditto \"${DEVICE_DIR}/Headers\" \"${INSTALL_DIR}/Headers\"\nlipo -create \"${DEVICE_DIR}/${PROJECT_NAME}\" \"${SIMULATOR_DIR}/${PROJECT_NAME}\" -output \"${INSTALL_DIR}/${PROJECT_NAME}\"\n#open \"${DEVICE_DIR}\"\n#open \"${SRCROOT}/Products\"\nfi\n";
-		};
-/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		3219071A217D9E48005E7EAF /* Sources */ = {
@@ -575,7 +556,6 @@
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Automatic;
 				DEFINES_MODULE = YES;
-				DEVELOPMENT_TEAM = 9J6JH9B3QM;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
@@ -590,8 +570,9 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.qianbao.BSText;
 				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
 				SKIP_INSTALL = YES;
+				OTHER_SWIFT_FLAGS = "$(inherited) -enable-experimental-feature StrictConcurrency";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
@@ -603,7 +584,6 @@
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Automatic;
 				DEFINES_MODULE = YES;
-				DEVELOPMENT_TEAM = 9J6JH9B3QM;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
@@ -617,8 +597,9 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.qianbao.BSText;
 				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
+				OTHER_SWIFT_FLAGS = "$(inherited) -enable-experimental-feature StrictConcurrency";
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
@@ -628,7 +609,6 @@
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 9J6JH9B3QM;
 				INFOPLIST_FILE = BSTextTests/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -637,7 +617,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.qianbao.BSTextTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
@@ -647,7 +627,6 @@
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 9J6JH9B3QM;
 				INFOPLIST_FILE = BSTextTests/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -656,7 +635,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.qianbao.BSTextTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;

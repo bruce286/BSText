@@ -20,6 +20,7 @@ class BSTextExample: UITableViewController {
         
         title = "✎      BSText Demo       ✎"
         
+        addCell("Modern .bs DSL", class: BSTextDSLExample.self)
         addCell("Text Attributes 1", class: BSTextAttributeExample.self)
         addCell("Text Attributes 2", class: BSTextTagExample.self)
         addCell("Text Attachments", class: BSTextAttachmentExample.self)

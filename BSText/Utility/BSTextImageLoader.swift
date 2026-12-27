@@ -78,8 +78,23 @@ public extension BSTextImageLoader {
 public final class BSTextDefaultImageLoader: BSTextImageLoader, @unchecked Sendable {
     public static let shared = BSTextDefaultImageLoader()
 
+    private let configLock = NSLock()
+    private var _maxAnimatedFrames: Int = 60
+
     /// Upper bound on decoded animation frames per image to avoid excessive memory growth.
-    public var maxAnimatedFrames: Int = 60
+    public var maxAnimatedFrames: Int {
+        get {
+            configLock.lock()
+            let value = _maxAnimatedFrames
+            configLock.unlock()
+            return value
+        }
+        set {
+            configLock.lock()
+            _maxAnimatedFrames = newValue
+            configLock.unlock()
+        }
+    }
 
     private let cache = NSCache<NSURL, UIImage>()
     private let session: URLSession
@@ -210,21 +225,21 @@ public final class BSTextDefaultImageLoader: BSTextImageLoader, @unchecked Senda
 public final class BSTextImagePipeline: @unchecked Sendable {
     public static let shared = BSTextImagePipeline()
 
-    private var lock = os_unfair_lock_s()
+    private let lock = NSLock()
     private var _loader: BSTextImageLoader = BSTextDefaultImageLoader.shared
 
     /// Replaces the default ImageIO-based loader with a custom adapter (e.g. YYImage, Kingfisher, SDWebImage).
     public var loader: BSTextImageLoader {
         get {
-            os_unfair_lock_lock(&lock)
+            lock.lock()
             let current = _loader
-            os_unfair_lock_unlock(&lock)
+            lock.unlock()
             return current
         }
         set {
-            os_unfair_lock_lock(&lock)
+            lock.lock()
             _loader = newValue
-            os_unfair_lock_unlock(&lock)
+            lock.unlock()
         }
     }
 

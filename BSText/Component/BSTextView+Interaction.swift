@@ -84,7 +84,7 @@ extension BSTextView {
         _selectionView.caretBlinks = false
         _selectionView.caretVisible = false
         _selectionView.selectionRects = nil
-        TextEffectWindow.shared?.hide(selectionDot: _selectionView)
+        _effectWindow?.hide(selectionDot: _selectionView)
         if _innerLayout == nil {
             return
         }
@@ -148,10 +148,10 @@ extension BSTextView {
              I can't find the reason. Here's a workaround.
              */
             DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + Double(Int64(0.02 * Double(NSEC_PER_SEC))) / Double(NSEC_PER_SEC), execute: {
-                TextEffectWindow.shared?.show(selectionDot: self._selectionView)
+                self._effectWindow?.show(selectionDot: self._selectionView)
             })
         }
-        TextEffectWindow.shared?.show(selectionDot: _selectionView)
+        _effectWindow?.show(selectionDot: _selectionView)
         
         if containsDot {
             _startSelectionDotFixTimer()
@@ -283,16 +283,16 @@ extension BSTextView {
         
         if state.showingMagnifierRanged {
             state.showingMagnifierRanged = false
-            TextEffectWindow.shared?.hide(_magnifierRanged)
+            _effectWindow?.hide(_magnifierRanged)
         }
         
         _magnifierCaret.hostPopoverCenter = _trackingPoint
         _magnifierCaret.hostCaptureCenter = _trackingPoint
         if !state.showingMagnifierCaret {
             state.showingMagnifierCaret = true
-            TextEffectWindow.shared?.show(_magnifierCaret)
+            _effectWindow?.show(_magnifierCaret)
         } else {
-            TextEffectWindow.shared?.move(_magnifierCaret)
+            _effectWindow?.move(_magnifierCaret)
         }
     }
     
@@ -310,7 +310,7 @@ extension BSTextView {
         
         if state.showingMagnifierCaret {
             state.showingMagnifierCaret = false
-            TextEffectWindow.shared?.hide(_magnifierCaret)
+            _effectWindow?.hide(_magnifierCaret)
         }
         
         var magPoint = _trackingPoint
@@ -365,9 +365,9 @@ extension BSTextView {
             _magnifierRanged.hostCaptureCenter = capturePoint
             if !state.showingMagnifierRanged {
                 state.showingMagnifierRanged = true
-                TextEffectWindow.shared?.show(_magnifierRanged)
+                _effectWindow?.show(_magnifierRanged)
             } else {
-                TextEffectWindow.shared?.move(_magnifierRanged)
+                _effectWindow?.move(_magnifierRanged)
             }
         }
     }
@@ -379,10 +379,10 @@ extension BSTextView {
         }
         
         if state.showingMagnifierCaret {
-            TextEffectWindow.shared?.move(_magnifierCaret)
+            _effectWindow?.move(_magnifierCaret)
         }
         if state.showingMagnifierRanged {
-            TextEffectWindow.shared?.move(_magnifierRanged)
+            _effectWindow?.move(_magnifierRanged)
         }
     }
     
@@ -405,11 +405,11 @@ extension BSTextView {
         
         if state.showingMagnifierCaret {
             state.showingMagnifierCaret = false
-            TextEffectWindow.shared?.hide(_magnifierCaret)
+            _effectWindow?.hide(_magnifierCaret)
         }
         if state.showingMagnifierRanged {
             state.showingMagnifierRanged = false
-            TextEffectWindow.shared?.hide(_magnifierRanged)
+            _effectWindow?.hide(_magnifierRanged)
         }
     }
     
@@ -595,7 +595,7 @@ extension BSTextView {
                     // keyboard below self.top
                     
                     var originalContentInset = self.contentInset
-                    var originalScrollIndicatorInsets = self.scrollIndicatorInsets
+                    var originalScrollIndicatorInsets = self.verticalScrollIndicatorInsets
                     if _insetModifiedByKeyboard {
                         originalContentInset = self._originalContentInset
                         originalScrollIndicatorInsets = self._originalScrollIndicatorInsets
@@ -606,7 +606,7 @@ extension BSTextView {
                         if !_insetModifiedByKeyboard {
                             _insetModifiedByKeyboard = true
                             originalContentInset = contentInset
-                            originalScrollIndicatorInsets = scrollIndicatorInsets
+                            originalScrollIndicatorInsets = verticalScrollIndicatorInsets
                         }
                         var newInset: UIEdgeInsets = originalContentInset
                         var newIndicatorInsets: UIEdgeInsets = originalScrollIndicatorInsets
@@ -617,7 +617,8 @@ extension BSTextView {
                         
                         UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction, curve], animations: {
                             super.contentInset = newInset
-                            super.scrollIndicatorInsets = newIndicatorInsets
+                            super.verticalScrollIndicatorInsets = newIndicatorInsets
+                            super.horizontalScrollIndicatorInsets = newIndicatorInsets
                             self.scrollRectToVisible(rect.insetBy(dx: -extend, dy: -extend), animated: false)
                         })
                     }
@@ -641,11 +642,13 @@ extension BSTextView {
             if animated {
                 UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut], animations: {
                     super.contentInset = self._originalContentInset
-                    super.scrollIndicatorInsets = self._originalScrollIndicatorInsets
+                    super.verticalScrollIndicatorInsets = self._originalScrollIndicatorInsets
+                    super.horizontalScrollIndicatorInsets = self._originalScrollIndicatorInsets
                 })
             } else {
                 super.contentInset = _originalContentInset
-                super.scrollIndicatorInsets = _originalScrollIndicatorInsets
+                super.verticalScrollIndicatorInsets = _originalScrollIndicatorInsets
+                super.horizontalScrollIndicatorInsets = _originalScrollIndicatorInsets
             }
         }
     }
@@ -927,11 +930,11 @@ extension BSTextView {
         if TextUtilities.isAppExtension {
             return
         }
-        let origin = bs_convertPoint(CGPoint.zero, toViewOrWindow: TextEffectWindow.shared)
+        let origin = bs_convertPoint(CGPoint.zero, toViewOrWindow: _effectWindow)
         if !origin.equalTo(_previousOriginInWindow) {
             _previousOriginInWindow = origin
-            TextEffectWindow.shared?.hide(selectionDot: _selectionView)
-            TextEffectWindow.shared?.show(selectionDot: _selectionView)
+            _effectWindow?.hide(selectionDot: _selectionView)
+            _effectWindow?.show(selectionDot: _selectionView)
         }
     }
     
@@ -1348,7 +1351,7 @@ extension BSTextView {
     // MARK: - @protocol UIScrollViewDelegate
     
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        TextEffectWindow.shared?.hide(selectionDot: _selectionView)
+        _effectWindow?.hide(selectionDot: _selectionView)
         
         _outerDelegate?.scrollViewDidScroll?(scrollView)
     }
@@ -1370,7 +1373,7 @@ extension BSTextView {
     
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if !decelerate {
-            TextEffectWindow.shared?.show(selectionDot: _selectionView)
+            _effectWindow?.show(selectionDot: _selectionView)
         }
         
         _outerDelegate?.scrollViewDidEndDragging?(scrollView, willDecelerate: decelerate)
@@ -1382,7 +1385,7 @@ extension BSTextView {
     }
     
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        TextEffectWindow.shared?.show(selectionDot: _selectionView)
+        _effectWindow?.show(selectionDot: _selectionView)
         
         _outerDelegate?.scrollViewDidEndDecelerating?(scrollView)
     }

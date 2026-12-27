@@ -35,6 +35,7 @@ final class BSTextP0RegressionTests: XCTestCase {
         XCTAssertTrue(layer.displaysAsynchronously)
     }
 
+    @MainActor
     func testBSLabelPrepareForReusePreservesAsyncDisplayFlag() {
         let label = BSLabel(frame: CGRect(x: 0, y: 0, width: 120, height: 40))
         label.displaysAsynchronously = true
@@ -62,6 +63,7 @@ final class BSTextP0RegressionTests: XCTestCase {
         XCTAssertNil(weakLabel)
     }
 
+    @MainActor
     func testBSLabelSizeThatFitsDoesNotCrashWhenIgnoreCommonPropertiesWithoutLayout() {
         let label = BSLabel(frame: CGRect(x: 0, y: 0, width: 100, height: 40))
         label.ignoreCommonProperties = true
@@ -69,6 +71,7 @@ final class BSTextP0RegressionTests: XCTestCase {
         XCTAssertEqual(label.sizeThatFits(CGSize(width: 100, height: 40)), .zero)
     }
 
+    @MainActor
     func testBSLabelAccessibilityLabelOverrideReturnsPlainText() {
         let label = BSLabel(frame: CGRect(x: 0, y: 0, width: 200, height: 44))
         label.text = "Hello VoiceOver"
@@ -240,6 +243,7 @@ final class BSTextP0RegressionTests: XCTestCase {
         wait(for: [exp], timeout: 2.0)
     }
 
+    @MainActor
     func testMagnifierAndSelectionDotOverridesWork() {
         let caret = TextMagnifier.magnifier(with: .caret)!
         let ranged = TextMagnifier.magnifier(with: .ranged)!
@@ -280,6 +284,7 @@ final class BSTextP0RegressionTests: XCTestCase {
         XCTAssertEqual(t1.hash, t2.hash)
     }
 
+    @MainActor
     func testTextViewTokenizerReferencesSelf() {
         let tv = BSTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
         XCTAssertNotNil(tv.tokenizer)

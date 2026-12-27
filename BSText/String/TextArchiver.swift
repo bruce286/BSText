@@ -70,7 +70,7 @@ public class TextArchiver: NSKeyedArchiver, NSKeyedArchiverDelegate {
  protocol. The unarchiver can decode data encoded by `TextArchiver` or `NSKeyedArchiver`,
  including legacy private mangled wrapper class names.
  */
-public class TextUnarchiver: NSKeyedUnarchiver, NSKeyedUnarchiverDelegate {
+public class TextUnarchiver: NSKeyedUnarchiver {
     
     override public class func unarchiveObject(with data: Data) -> Any? {
         guard !data.isEmpty else { return nil }
@@ -81,10 +81,13 @@ public class TextUnarchiver: NSKeyedUnarchiver, NSKeyedUnarchiverDelegate {
         defer {
             unarchiver.finishDecoding()
         }
+        let decoded: Any?
         if unarchiver.containsValue(forKey: NSKeyedArchiveRootObjectKey) {
-            return unarchiver.decodeObject(forKey: NSKeyedArchiveRootObjectKey)
+            decoded = unarchiver.decodeObject(forKey: NSKeyedArchiveRootObjectKey)
+        } else {
+            decoded = unarchiver.decodeObject()
         }
-        return unarchiver.decodeObject()
+        return decoded.map { restoreCoreFoundationObjects(in: $0) }
     }
     
     override public class func unarchiveObject(withFile path: String) -> Any? {
@@ -96,7 +99,6 @@ public class TextUnarchiver: NSKeyedUnarchiver, NSKeyedUnarchiverDelegate {
     
     override private init(forReadingFrom data: Data) throws {
         try super.init(forReadingFrom: data)
-        delegate = self
         registerLegacyClassAliases()
     }
     
@@ -108,40 +110,78 @@ public class TextUnarchiver: NSKeyedUnarchiver, NSKeyedUnarchiverDelegate {
         setClass(BSCGImage.self, forClassName: "_TtC6BSTextP33_C72E39273DDC44DAA5EC7067D26023719BSCGImage")
         setClass(BSCGImage.self, forClassName: "BSText.BSCGImage")
         setClass(BSCGImage.self, forClassName: "YYCGImage")
+        
+        setClass(TextRubyAnnotation.self, forClassName: "YYTextRubyAnnotation")
+        setClass(TextRunDelegate.self, forClassName: "YYTextRunDelegate")
     }
     
-    /// Balances Foundation's `unarchiver:didDecodeObject:` Objective-C ownership contract
-    /// (`NS_RELEASES_ARGUMENT` on `object`, `NS_RETURNS_RETAINED` on the return value).
-    /// Swift's `@objc` delegate thunk omits both annotations (leaving `object` unconsumed and
-    /// returning via `objc_autoreleaseReturnValue`), which cancels out when returning `object`
-    /// unchanged, but leaks `object` (+1) and under-retains the replacement (-1) whenever a
-    /// different object (e.g. `CTRunDelegate`, `CTRubyAnnotation`, `CGColor`, `CGImage`) is substituted.
-    private func substituteDecodedObject(_ original: AnyObject, with replacement: AnyObject?) -> Any? {
-        Unmanaged.passUnretained(original).release()
-        guard let replacement = replacement else {
-            return nil
+    /// Replaces archived wrapper objects with their CoreFoundation counterparts after decoding,
+    /// avoiding `NSKeyedUnarchiverDelegate.unarchiver(_:didDecode:)` ownership mismatches in Swift.
+    private static func restoreCoreFoundationObjects(in root: Any) -> Any {
+        if let runDelegate = root as? TextRunDelegate {
+            return runDelegate.ctRunDelegate
         }
-        _ = Unmanaged.passRetained(replacement)
-        return replacement
-    }
-    
-    // MARK: - NSKeyedUnarchiverDelegate
-    public func unarchiver(_ unarchiver: NSKeyedUnarchiver, didDecode object: Any?) -> Any? {
-        guard let obj = object else {
-            return nil
+        if let ruby = root as? TextRubyAnnotation {
+            return ruby.ctRubyAnnotation() ?? ruby
         }
-        
-        if let runDelegate = obj as? TextRunDelegate {
-            return substituteDecodedObject(runDelegate, with: runDelegate.ctRunDelegate)
-        } else if let ruby = obj as? TextRubyAnnotation {
-            return substituteDecodedObject(ruby, with: ruby.ctRubyAnnotation())
-        } else if let color = obj as? BSCGColor {
-            return substituteDecodedObject(color, with: color.cgColor)
-        } else if let image = obj as? BSCGImage {
-            return substituteDecodedObject(image, with: image.cgImage)
+        if let color = root as? BSCGColor {
+            return color.cgColor ?? root
         }
-        
-        return object
+        if let image = root as? BSCGImage {
+            return image.cgImage ?? root
+        }
+        if let attachment = root as? TextAttachment {
+            if let content = attachment.content {
+                attachment.content = restoreCoreFoundationObjects(in: content)
+            }
+            if let info = attachment.userInfo,
+               let restored = restoreCoreFoundationObjects(in: info) as? NSDictionary {
+                attachment.userInfo = restored
+            }
+            return attachment
+        }
+        if let highlight = root as? TextHighlight {
+            var updated = [NSAttributedString.Key: Any](minimumCapacity: highlight.attributes.count)
+            for (k, v) in highlight.attributes {
+                updated[k] = restoreCoreFoundationObjects(in: v)
+            }
+            highlight.attributes = updated
+            return highlight
+        }
+        if let attrStr = root as? NSAttributedString {
+            let mutable = (attrStr as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: attrStr)
+            let fullRange = NSRange(location: 0, length: mutable.length)
+            var replacements: [(NSRange, NSAttributedString.Key, Any)] = []
+            mutable.enumerateAttributes(in: fullRange, options: []) { attrs, range, _ in
+                for (key, value) in attrs {
+                    let restored = restoreCoreFoundationObjects(in: value)
+                    if type(of: restored) != type(of: value) {
+                        replacements.append((range, key, restored))
+                    } else if let lhs = restored as AnyObject?, let rhs = value as AnyObject?, lhs !== rhs {
+                        replacements.append((range, key, restored))
+                    }
+                }
+            }
+            for (range, key, value) in replacements {
+                mutable.addAttribute(key, value: value, range: range)
+            }
+            return (attrStr is NSMutableAttributedString) ? mutable : (mutable.copy() as? NSAttributedString ?? mutable)
+        }
+        if let dict = root as? NSDictionary {
+            let updated = NSMutableDictionary(capacity: dict.count)
+            for (k, v) in dict {
+                updated[k] = restoreCoreFoundationObjects(in: v)
+            }
+            return updated
+        }
+        if let array = root as? NSArray {
+            let updated = NSMutableArray(capacity: array.count)
+            for item in array {
+                updated.add(restoreCoreFoundationObjects(in: item))
+            }
+            return updated
+        }
+        return root
     }
 }
 
@@ -175,7 +215,7 @@ fileprivate final class BSCGColor: NSObject, NSCopying, NSCoding, NSSecureCoding
     
     required init?(coder aDecoder: NSCoder) {
         super.init()
-        let color = aDecoder.decodeObject(forKey: "color") as? UIColor
+        let color = aDecoder.decodeObject(of: UIColor.self, forKey: "color")
         self.cgColor = color?.cgColor
     }
     
@@ -215,7 +255,7 @@ fileprivate final class BSCGImage: NSObject, NSCoding, NSCopying, NSSecureCoding
     
     required init?(coder aDecoder: NSCoder) {
         super.init()
-        let image = aDecoder.decodeObject(forKey: "image") as? UIImage
+        let image = aDecoder.decodeObject(of: UIImage.self, forKey: "image")
         self.cgImage = image?.cgImage
     }
     

@@ -24,6 +24,7 @@
 		322E395221F81687004AC265 /* BSTextAttributeExample.swift in Sources */ = {isa = PBXBuildFile; fileRef = 322E393621F81687004AC265 /* BSTextAttributeExample.swift */; };
 		322E395321F81687004AC265 /* BSTextExample.swift in Sources */ = {isa = PBXBuildFile; fileRef = 322E393721F81687004AC265 /* BSTextExample.swift */; };
 		322E395421F81687004AC265 /* BSTextAsyncExample.swift in Sources */ = {isa = PBXBuildFile; fileRef = 322E393821F81687004AC265 /* BSTextAsyncExample.swift */; };
+		A1B2C3D42D00000100000001 /* BSTextDSLExample.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42D00000200000001 /* BSTextDSLExample.swift */; };
 		322E395521F81687004AC265 /* BSTextExampleHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 322E393921F81687004AC265 /* BSTextExampleHelper.swift */; };
 		322E395621F81687004AC265 /* BSTextRubyExample.swift in Sources */ = {isa = PBXBuildFile; fileRef = 322E393A21F81687004AC265 /* BSTextRubyExample.swift */; };
 		322E395721F81687004AC265 /* BSTextBindingExample.swift in Sources */ = {isa = PBXBuildFile; fileRef = 322E393B21F81687004AC265 /* BSTextBindingExample.swift */; };
@@ -87,6 +88,7 @@
 		322E393621F81687004AC265 /* BSTextAttributeExample.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextAttributeExample.swift; sourceTree = "<group>"; };
 		322E393721F81687004AC265 /* BSTextExample.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextExample.swift; sourceTree = "<group>"; };
 		322E393821F81687004AC265 /* BSTextAsyncExample.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextAsyncExample.swift; sourceTree = "<group>"; };
+		A1B2C3D42D00000200000001 /* BSTextDSLExample.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextDSLExample.swift; sourceTree = "<group>"; };
 		322E393921F81687004AC265 /* BSTextExampleHelper.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextExampleHelper.swift; sourceTree = "<group>"; };
 		322E393A21F81687004AC265 /* BSTextRubyExample.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextRubyExample.swift; sourceTree = "<group>"; };
 		322E393B21F81687004AC265 /* BSTextBindingExample.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextBindingExample.swift; sourceTree = "<group>"; };
@@ -216,6 +218,7 @@
 				322E393421F81687004AC265 /* BSTextUndoRedoExample.swift */,
 				322E393A21F81687004AC265 /* BSTextRubyExample.swift */,
 				322E393821F81687004AC265 /* BSTextAsyncExample.swift */,
+				A1B2C3D42D00000200000001 /* BSTextDSLExample.swift */,
 				322E393921F81687004AC265 /* BSTextExampleHelper.swift */,
 				32557FDF249E4325009F57F9 /* MyExample.swift */,
 			);
@@ -539,6 +542,7 @@
 				322E396021F81687004AC265 /* DataExtension.swift in Sources */,
 				322E395E21F81687004AC265 /* ViewExtension.swift in Sources */,
 				322E395421F81687004AC265 /* BSTextAsyncExample.swift in Sources */,
+				A1B2C3D42D00000100000001 /* BSTextDSLExample.swift in Sources */,
 				322E395B21F81687004AC265 /* BundleExtension.swift in Sources */,
 				322E394E21F81687004AC265 /* BSTextEmoticonExample.swift in Sources */,
 				322E394F21F81687004AC265 /* BSTextCopyPasteExample.swift in Sources */,

@@ -68,7 +68,7 @@ public struct BSTextDecorationStyle: Equatable, @unchecked Sendable {
 
     public func toTextDecoration() -> TextDecoration {
         let deco = TextDecoration()
-        deco.style = style.legacyStyle
+        deco.styleOptions = style
         deco.width = width.map { NSNumber(value: Double($0)) }
         deco.color = color
         deco.shadow = shadow?.toTextShadow()
@@ -126,7 +126,7 @@ public struct BSTextBorderStyle: Equatable, @unchecked Sendable {
 
     public func toTextBorder() -> TextBorder {
         let border = TextBorder()
-        border.lineStyle = lineStyle.legacyStyle
+        border.lineStyleOptions = lineStyle
         border.strokeWidth = strokeWidth
         border.strokeColor = strokeColor
         border.fillColor = fillColor

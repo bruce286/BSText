@@ -17,7 +17,7 @@ public struct BSTextViewWrapper: UIViewRepresentable {
     private let mode: Mode
     private var font: UIFont?
     private var textColor: UIColor?
-    private var textAlignment: NSTextAlignment = .left
+    private var textAlignment: NSTextAlignment = .natural
     private var placeholderText: String?
     private var placeholderTextColor: UIColor?
     private var isEditable: Bool = true
@@ -30,7 +30,7 @@ public struct BSTextViewWrapper: UIViewRepresentable {
         text: String? = nil,
         font: UIFont? = nil,
         textColor: UIColor? = nil,
-        textAlignment: NSTextAlignment = .left
+        textAlignment: NSTextAlignment = .natural
     ) {
         if let attributedText = attributedText {
             self.mode = .readOnlyAttributed(attributedText)
@@ -109,19 +109,26 @@ public struct BSTextViewWrapper: UIViewRepresentable {
             }
         case .boundPlain(let binding):
             if force || textView.text != binding.wrappedValue {
-                let selected = textView.selectedRange
-                textView.text = binding.wrappedValue
-                if selected.location != NSNotFound && selected.location + selected.length <= textView.text.utf16.count {
-                    textView.selectedRange = selected
+                if force {
+                    textView.text = binding.wrappedValue
+                } else {
+                    let selected = textView.selectedRange
+                    let newValue = binding.wrappedValue
+                    textView.performIncrementalEdit(selectedRange: selected) { mutable in
+                        mutable.replaceCharacters(in: NSRange(location: 0, length: mutable.length), with: newValue)
+                    }
                 }
             }
         case .boundAttributed(let binding):
             let desired = binding.wrappedValue
             if force || !(textView.attributedText?.isEqual(to: desired) ?? false) {
-                let selected = textView.selectedRange
-                textView.attributedText = desired
-                if selected.location != NSNotFound && selected.location + selected.length <= desired.length {
-                    textView.selectedRange = selected
+                if force {
+                    textView.attributedText = desired
+                } else {
+                    let selected = textView.selectedRange
+                    textView.performIncrementalEdit(selectedRange: selected) { mutable in
+                        mutable.setAttributedString(desired)
+                    }
                 }
             }
         }

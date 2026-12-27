@@ -139,7 +139,9 @@ public class TextContainerView: UIView {
                 point.y = bounds.size.height - boundingSize.height
             }
         }
-        layout?.draw(in: UIGraphicsGetCurrentContext(), size: bounds.size, point: point, view: self, layer: layer, debug: _debugOption, cancel: nil)
+        traitCollection.performAsCurrent {
+            layout?.draw(in: UIGraphicsGetCurrentContext(), size: bounds.size, point: point, view: self, layer: layer, debug: _debugOption, cancel: nil)
+        }
         
         // update attachment
         if attachmentChanged {

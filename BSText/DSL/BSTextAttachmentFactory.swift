@@ -188,31 +188,22 @@ public final class BSTextAsyncImageView: UIImageView {
         let scale = TextUtilities.textScreenScale
         let hostBox = UncheckedAsyncImageViewBox(self)
         currentTask = loader.loadImage(from: url, scale: scale) { result in
-            let apply: @Sendable () -> Void = {
-                DispatchQueue.main.async {
-                    guard let host = hostBox.view, host.loadGeneration == generation else { return }
-                    host.currentTask = nil
-                    if case .success(let loaded) = result {
-                        host.image = loaded.image
-                        if loaded.isAnimated {
-                            host.startAnimating()
-                        }
+            let commitOnMain: @MainActor @Sendable () -> Void = {
+                guard let host = hostBox.view, host.loadGeneration == generation else { return }
+                host.currentTask = nil
+                if case .success(let loaded) = result {
+                    host.image = loaded.image
+                    if loaded.isAnimated {
+                        host.startAnimating()
                     }
                 }
             }
             if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    guard let host = hostBox.view, host.loadGeneration == generation else { return }
-                    host.currentTask = nil
-                    if case .success(let loaded) = result {
-                        host.image = loaded.image
-                        if loaded.isAnimated {
-                            host.startAnimating()
-                        }
-                    }
-                }
+                MainActor.assumeIsolated(commitOnMain)
             } else {
-                apply()
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated(commitOnMain)
+                }
             }
         }
     }

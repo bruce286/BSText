@@ -36,6 +36,10 @@ private enum PasteboardUTType {
         if #available(iOS 14.0, *) { return UTType.image.identifier }
         return "public.image"
     }
+    static var plainText: String {
+        if #available(iOS 14.0, *) { return UTType.utf8PlainText.identifier }
+        return "public.utf8-plain-text"
+    }
 }
 
 /**
@@ -117,12 +121,17 @@ extension UIPasteboard {
                 string = nil
                 return
             }
+            var newItems: [[String: Any]] = []
             let fullRange = NSRange(location: 0, length: attrValue.length)
-            string = attrValue.bs_plainText(for: fullRange)
-            
+            var primaryItem: [String: Any] = [:]
+            if let plainText = attrValue.bs_plainText(for: fullRange) {
+                primaryItem[PasteboardUTType.plainText] = plainText
+            }
             if let data = attrValue.bs_archiveToData() {
-                let item = [UIPasteboard.UTTypeAttributedString: data]
-                self.addItems([item])
+                primaryItem[UIPasteboard.UTTypeAttributedString] = data
+            }
+            if !primaryItem.isEmpty {
+                newItems.append(primaryItem)
             }
             
             attrValue.enumerateAttribute(NSAttributedString.Key(rawValue: TextAttribute.textAttachmentAttributeName), in: fullRange, options: .longestEffectiveRangeNotRequired, using: { atta, range, stop in
@@ -140,8 +149,7 @@ extension UIPasteboard {
                 }
 
                 if let anImage = simpleImage {
-                    let item = ["com.apple.uikit.image": anImage]
-                    self.addItems([item])
+                    newItems.append(["com.apple.uikit.image": anImage])
                 }
                 
                 #if canImport(YYImage)
@@ -153,18 +161,19 @@ extension UIPasteboard {
                     let type = image.value(forKey: "animatedImageType") as? UInt ?? 0
                     switch type {
                     case YYImageType.GIF.rawValue:
-                        addItems([[PasteboardUTType.gif: data]])
+                        newItems.append([PasteboardUTType.gif: data])
                     case YYImageType.PNG.rawValue:
                         // APNG
-                        addItems([[PasteboardUTType.png: data]])
+                        newItems.append([PasteboardUTType.png: data])
                     case YYImageType.webP.rawValue:
-                        addItems([[PasteboardUTType.webP: data]])
+                        newItems.append([PasteboardUTType.webP: data])
                     default:
                         break
                     }
                 }
                 #endif
             })
+            self.items = newItems
         }
         get {
             for item in items {

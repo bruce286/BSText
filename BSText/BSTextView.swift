@@ -675,7 +675,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             _setSelectedRange(range.asRange)
             
             if !state.insideUndoBlock {
-                _resetUndoAndRedoStack()
+                _saveToUndoStack()
             }
         }
     }
@@ -1152,6 +1152,13 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         NotificationCenter.default.addObserver(self, selector: #selector(self._pasteboardChanged), name: UIPasteboard.changedNotification, object: nil)
         TextKeyboardManager.default.add(observer: self)
         
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (textView: BSTextView, _) in
+                textView._containerView.setNeedsDisplay()
+                textView._placeHolderView.setNeedsDisplay()
+            }
+        }
+        
         isAccessibilityElement = true
     }
     
@@ -1236,15 +1243,30 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         }
     }
     
+    internal var _effectWindow: TextEffectWindow? {
+        TextEffectWindow.window(for: window?.windowScene) ?? TextEffectWindow.shared
+    }
+
+    open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard #unavailable(iOS 17.0) else { return }
+        guard let previous = previousTraitCollection else { return }
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previous) {
+            _containerView.setNeedsDisplay()
+            _placeHolderView.setNeedsDisplay()
+        }
+    }
+
     open override var scrollIndicatorInsets: UIEdgeInsets {
         get {
-            return super.scrollIndicatorInsets
+            return super.verticalScrollIndicatorInsets
         }
         set {
             if _insetModifiedByKeyboard {
                 _originalScrollIndicatorInsets = newValue
             } else {
-                super.scrollIndicatorInsets = newValue
+                super.verticalScrollIndicatorInsets = newValue
+                super.horizontalScrollIndicatorInsets = newValue
             }
         }
     }
@@ -1678,7 +1700,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             return true
         }
         if let should = _outerDelegate?.textViewShouldEndEditing?(self) {
-            return !should
+            return should
         }
         return true
     }
@@ -1798,8 +1820,11 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     }
     
     override open func paste(_ sender: Any?) {
+        _paste(from: UIPasteboard.general)
+    }
+
+    internal func _paste(from p: UIPasteboard) {
         _endTouchTracking()
-        let p = UIPasteboard.general
         var atr: NSAttributedString? = nil
         
         if allowsPasteAttributedString {
@@ -1846,10 +1871,11 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             }
         }
         if let atr = atr {
-            let endPosition: Int = _selectedTextRange.start.offset + atr.length
-            let text = _innerText.mutableCopy() as! NSMutableAttributedString
-            text.replaceCharacters(in: _selectedTextRange.asRange, with: atr)
-            attributedText = text
+            let insertRange = _selectedTextRange.asRange
+            let endPosition: Int = insertRange.location + atr.length
+            performIncrementalEdit(selectedRange: NSRange(location: endPosition, length: 0)) { mutable in
+                mutable.replaceCharacters(in: insertRange, with: atr)
+            }
             let pos = _correctedTextPosition(TextPosition(offset: endPosition))
             let range = _innerLayout?.textRange(byExtending: pos)
             if let range = _correctedTextRange(range) {
@@ -1940,7 +1966,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         if let decode = (aDecoder.decodeObject(forKey: "selectedRange") as? NSValue)?.rangeValue {
             selectedRange = decode
         }
-        textVerticalAlignment = TextVerticalAlignment(rawValue: aDecoder.decodeInteger(forKey: "textVerticalAlignment"))!
+        textVerticalAlignment = TextVerticalAlignment(rawValue: aDecoder.decodeInteger(forKey: "textVerticalAlignment")) ?? .top
         dataDetectorTypes = UIDataDetectorTypes(rawValue: UInt(aDecoder.decodeInteger(forKey: "dataDetectorTypes")))
         textContainerInset = aDecoder.decodeUIEdgeInsets(forKey: "textContainerInset")
         if let decode = aDecoder.decodeObject(forKey: "exclusionPaths") as? [UIBezierPath] {

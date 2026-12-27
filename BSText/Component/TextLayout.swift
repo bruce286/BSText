@@ -208,15 +208,11 @@ public class TextLayout: NSObject, NSCoding, NSCopying, @unchecked Sendable {
             }
             var rect = CGRect.zero
             rect.size = c.size
-            if needFixLayoutSizeBug {
+            if needFixLayoutSizeBug && !c.isVerticalForm {
                 constraintSizeIsExtended = true
                 constraintRectBeforeExtended = rect.inset(by: c.insets)
                 constraintRectBeforeExtended = constraintRectBeforeExtended.standardized
-                if c.isVerticalForm {
-                    rect.size.width = TextContainer.textContainerMaxSize.width
-                } else {
-                    rect.size.height = TextContainer.textContainerMaxSize.height
-                }
+                rect.size.height = TextContainer.textContainerMaxSize.height
             }
             rect = rect.inset(by: c.insets)
             rect = rect.standardized
@@ -597,10 +593,14 @@ public class TextLayout: NSObject, NSCoding, NSCopying, @unchecked Sendable {
                                 glyphRotateMove = rotateMoveCharset.characterIsMember(c)
                             }
                         } else if runStrLen > 1 {
-                            let glyphStr = layoutStr[layoutStr.index(layoutStr.startIndex, offsetBy: runStrIdx[g])..<layoutStr.index(layoutStr.startIndex, offsetBy: (runStrIdx[g]+runStrLen))]
-                            let glyphRotate: Bool = (glyphStr as NSString).rangeOfCharacter(from: rotateCharset as CharacterSet).location != NSNotFound
-                            if glyphRotate {
-                                glyphRotateMove = (glyphStr as NSString).rangeOfCharacter(from: rotateMoveCharset as CharacterSet).location != NSNotFound
+                            let nsLayoutStr = layoutStr as NSString
+                            let safeRange = NSRange(location: runStrIdx[g], length: runStrLen)
+                            if safeRange.location >= 0 && safeRange.location + safeRange.length <= nsLayoutStr.length {
+                                let glyphStr = nsLayoutStr.substring(with: safeRange) as NSString
+                                glyphRotate = glyphStr.rangeOfCharacter(from: rotateCharset as CharacterSet).location != NSNotFound
+                                if glyphRotate {
+                                    glyphRotateMove = glyphStr.rangeOfCharacter(from: rotateMoveCharset as CharacterSet).location != NSNotFound
+                                }
                             }
                         }
                         let mode = glyphRotateMove ? TextRunGlyphDrawMode.verticalRotateMove : (glyphRotate ? TextRunGlyphDrawMode.verticalRotate : TextRunGlyphDrawMode.horizontal);
@@ -698,8 +698,8 @@ public class TextLayout: NSObject, NSCoding, NSCopying, @unchecked Sendable {
                     attachmentRects_?.append(contentsOf: aRects)
                 }
                 for attachment in line.attachments! {
-                    if let aContent = attachment.content {
-                        attachmentContentsSet_!.insert(aContent as! AnyHashable)
+                    if let aContent = attachment.content as? AnyHashable {
+                        attachmentContentsSet_!.insert(aContent)
                     }
                 }
             }
@@ -817,7 +817,7 @@ public class TextLayout: NSObject, NSCoding, NSCopying, @unchecked Sendable {
             text = TextUnarchiver.unarchiveObject(with: aData) as? NSAttributedString
         }
         let container = aDecoder.decodeObject(forKey: "container") as? TextContainer
-        let range: NSRange = ((aDecoder.decodeObject(forKey: "range") as? NSValue)?.rangeValue)!
+        let range: NSRange = (aDecoder.decodeObject(forKey: "range") as? NSValue)?.rangeValue ?? NSRange(location: 0, length: text?.length ?? 0)
         self.init(container: container, text: text, range: range)
     }
     

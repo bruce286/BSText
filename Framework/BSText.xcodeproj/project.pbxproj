@@ -35,6 +35,21 @@
 		32D23FAB2227A3ED005CFC57 /* TextUtilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32D23F912227A3EC005CFC57 /* TextUtilities.swift */; };
 		32D23FAC2227A3ED005CFC57 /* ParagraphStyleExtension.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32D23F922227A3EC005CFC57 /* ParagraphStyleExtension.swift */; };
 		32D23FAD2227A3ED005CFC57 /* TextTransaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32D23F932227A3EC005CFC57 /* TextTransaction.swift */; };
+		A1B2C3D42C00000100000001 /* TextLayoutCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000001 /* TextLayoutCache.swift */; };
+		A1B2C3D42C00000100000002 /* BSTextImageLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000002 /* BSTextImageLoader.swift */; };
+		A1B2C3D42C00000100000003 /* BSTextParsers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000003 /* BSTextParsers.swift */; };
+		A1B2C3D42C00000100000004 /* BSTextNamespace.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000004 /* BSTextNamespace.swift */; };
+		A1B2C3D42C00000100000005 /* BSTextStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000005 /* BSTextStyles.swift */; };
+		A1B2C3D42C00000100000006 /* BSTextBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000006 /* BSTextBuilder.swift */; };
+		A1B2C3D42C00000100000007 /* BSTextAttachmentFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000007 /* BSTextAttachmentFactory.swift */; };
+		A1B2C3D42C00000100000008 /* BSTextAttributedStringBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000008 /* BSTextAttributedStringBridge.swift */; };
+		A1B2C3D42C00000100000009 /* BSTextUndoManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000009 /* BSTextUndoManager.swift */; };
+		A1B2C3D42C0000010000000A /* TextContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000A /* TextContainer.swift */; };
+		A1B2C3D42C0000010000000B /* TextLayout+Geometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000B /* TextLayout+Geometry.swift */; };
+		A1B2C3D42C0000010000000C /* TextLayout+Drawing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000C /* TextLayout+Drawing.swift */; };
+		A1B2C3D42C0000010000000D /* BSTextView+Interaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000D /* BSTextView+Interaction.swift */; };
+		A1B2C3D42C0000010000000E /* BSTextView+Editing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000E /* BSTextView+Editing.swift */; };
+		A1B2C3D42C0000010000000F /* BSTextView+TextInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000F /* BSTextView+TextInput.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -79,6 +94,21 @@
 		32D23F912227A3EC005CFC57 /* TextUtilities.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = TextUtilities.swift; sourceTree = "<group>"; };
 		32D23F922227A3EC005CFC57 /* ParagraphStyleExtension.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ParagraphStyleExtension.swift; sourceTree = "<group>"; };
 		32D23F932227A3EC005CFC57 /* TextTransaction.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = TextTransaction.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000001 /* TextLayoutCache.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = TextLayoutCache.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000002 /* BSTextImageLoader.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextImageLoader.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000003 /* BSTextParsers.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextParsers.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000004 /* BSTextNamespace.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextNamespace.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000005 /* BSTextStyles.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextStyles.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000006 /* BSTextBuilder.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextBuilder.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000007 /* BSTextAttachmentFactory.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextAttachmentFactory.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000008 /* BSTextAttributedStringBridge.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextAttributedStringBridge.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000009 /* BSTextUndoManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextUndoManager.swift; sourceTree = "<group>"; };
+		A1B2C3D42C0000020000000A /* TextContainer.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = TextContainer.swift; sourceTree = "<group>"; };
+		A1B2C3D42C0000020000000B /* TextLayout+Geometry.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "TextLayout+Geometry.swift"; sourceTree = "<group>"; };
+		A1B2C3D42C0000020000000C /* TextLayout+Drawing.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "TextLayout+Drawing.swift"; sourceTree = "<group>"; };
+		A1B2C3D42C0000020000000D /* BSTextView+Interaction.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "BSTextView+Interaction.swift"; sourceTree = "<group>"; };
+		A1B2C3D42C0000020000000E /* BSTextView+Editing.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "BSTextView+Editing.swift"; sourceTree = "<group>"; };
+		A1B2C3D42C0000020000000F /* BSTextView+TextInput.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "BSTextView+TextInput.swift"; sourceTree = "<group>"; };
 		32F1FE2D21C8A8CF003296A6 /* YYImage.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = YYImage.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -127,6 +157,7 @@
 				32D23F782227A3EC005CFC57 /* BSText.h */,
 				32D23F792227A3EC005CFC57 /* BSTextView.swift */,
 				32D23F7F2227A3EC005CFC57 /* Component */,
+				A1B2C3D42C00000300000001 /* DSL */,
 				32D23F7A2227A3EC005CFC57 /* String */,
 				32D23F892227A3EC005CFC57 /* Utility */,
 				32190722217D9E48005E7EAF /* Info.plist */,
@@ -150,9 +181,23 @@
 				32D23F7C2227A3EC005CFC57 /* TextRubyAnnotation.swift */,
 				32D23F7D2227A3EC005CFC57 /* TextRunDelegate.swift */,
 				32D23F7E2227A3EC005CFC57 /* TextParser.swift */,
+				A1B2C3D42C00000200000003 /* BSTextParsers.swift */,
 			);
 			name = String;
 			path = ../../BSText/String;
+			sourceTree = "<group>";
+		};
+		A1B2C3D42C00000300000001 /* DSL */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D42C00000200000004 /* BSTextNamespace.swift */,
+				A1B2C3D42C00000200000005 /* BSTextStyles.swift */,
+				A1B2C3D42C00000200000006 /* BSTextBuilder.swift */,
+				A1B2C3D42C00000200000007 /* BSTextAttachmentFactory.swift */,
+				A1B2C3D42C00000200000008 /* BSTextAttributedStringBridge.swift */,
+			);
+			name = DSL;
+			path = ../../BSText/DSL;
 			sourceTree = "<group>";
 		};
 		32D23F7F2227A3EC005CFC57 /* Component */ = {
@@ -167,6 +212,14 @@
 				32D23F862227A3EC005CFC57 /* TextEffectWindow.swift */,
 				32D23F872227A3EC005CFC57 /* TextSelectionView.swift */,
 				32D23F882227A3EC005CFC57 /* TextLayout.swift */,
+				A1B2C3D42C00000200000001 /* TextLayoutCache.swift */,
+				A1B2C3D42C00000200000009 /* BSTextUndoManager.swift */,
+				A1B2C3D42C0000020000000A /* TextContainer.swift */,
+				A1B2C3D42C0000020000000B /* TextLayout+Geometry.swift */,
+				A1B2C3D42C0000020000000C /* TextLayout+Drawing.swift */,
+				A1B2C3D42C0000020000000D /* BSTextView+Interaction.swift */,
+				A1B2C3D42C0000020000000E /* BSTextView+Editing.swift */,
+				A1B2C3D42C0000020000000F /* BSTextView+TextInput.swift */,
 			);
 			name = Component;
 			path = ../../BSText/Component;
@@ -185,6 +238,7 @@
 				32D23F912227A3EC005CFC57 /* TextUtilities.swift */,
 				32D23F922227A3EC005CFC57 /* ParagraphStyleExtension.swift */,
 				32D23F932227A3EC005CFC57 /* TextTransaction.swift */,
+				A1B2C3D42C00000200000002 /* BSTextImageLoader.swift */,
 			);
 			name = Utility;
 			path = ../../BSText/Utility;
@@ -355,6 +409,21 @@
 				32D23FA32227A3ED005CFC57 /* TextLayout.swift in Sources */,
 				32D23FAA2227A3ED005CFC57 /* StringExtension.swift in Sources */,
 				32D23FA02227A3ED005CFC57 /* TextInput.swift in Sources */,
+				A1B2C3D42C00000100000001 /* TextLayoutCache.swift in Sources */,
+				A1B2C3D42C00000100000002 /* BSTextImageLoader.swift in Sources */,
+				A1B2C3D42C00000100000003 /* BSTextParsers.swift in Sources */,
+				A1B2C3D42C00000100000004 /* BSTextNamespace.swift in Sources */,
+				A1B2C3D42C00000100000005 /* BSTextStyles.swift in Sources */,
+				A1B2C3D42C00000100000006 /* BSTextBuilder.swift in Sources */,
+				A1B2C3D42C00000100000007 /* BSTextAttachmentFactory.swift in Sources */,
+				A1B2C3D42C00000100000008 /* BSTextAttributedStringBridge.swift in Sources */,
+				A1B2C3D42C00000100000009 /* BSTextUndoManager.swift in Sources */,
+				A1B2C3D42C0000010000000A /* TextContainer.swift in Sources */,
+				A1B2C3D42C0000010000000B /* TextLayout+Geometry.swift in Sources */,
+				A1B2C3D42C0000010000000C /* TextLayout+Drawing.swift in Sources */,
+				A1B2C3D42C0000010000000D /* BSTextView+Interaction.swift in Sources */,
+				A1B2C3D42C0000010000000E /* BSTextView+Editing.swift in Sources */,
+				A1B2C3D42C0000010000000F /* BSTextView+TextInput.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

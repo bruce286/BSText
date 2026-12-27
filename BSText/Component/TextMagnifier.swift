@@ -25,13 +25,19 @@ import UIKit
 @objc public class TextMagnifier: UIView {
     
     /*/< Type of magnifier */
-    @objc public private(set) var type = TextMagnifierType.caret
+    @objc open var type: TextMagnifierType {
+        return .caret
+    }
     /*/< The 'best' size for magnifier view. */
-    @objc public private(set) var fitSize = CGSize.zero
+    @objc open var fitSize: CGSize {
+        return .zero
+    }
     /*/< The 'best' snapshot image size for magnifier. */
-    @objc public private(set) var snapshotSize = CGSize.zero
+    @objc open var snapshotSize: CGSize {
+        return .zero
+    }
     /*/< The image in magnifier (readwrite). */
-    @objc public var snapshot: UIImage?
+    @objc open var snapshot: UIImage?
     /*/< The coordinate based view. */
     @objc public weak var hostView: UIView?
     /*/< The snapshot capture center in `hostView`. */
@@ -115,27 +121,28 @@ fileprivate class TextMagnifierCaret: TextMagnifier {
         return TextMagnifierCaret.kSize
     }
     
-    func setSnapshot(_ snapshot: UIImage?) {
-        if captureFadeAnimation {
-            contentView.layer.removeAnimation(forKey: "contents")
-            let animation = CABasicAnimation()
-            animation.duration = kCaptureDisableFadeTime
-            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            contentView.layer.add(animation, forKey: "contents")
+    override var snapshot: UIImage? {
+        get {
+            return contentView.image
         }
-        contentView.image = snapshot
+        set {
+            if captureFadeAnimation {
+                contentView.layer.removeAnimation(forKey: "contents")
+                let animation = CABasicAnimation()
+                animation.duration = kCaptureDisableFadeTime
+                animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                contentView.layer.add(animation, forKey: "contents")
+            }
+            contentView.image = newValue
+        }
     }
     
-    func snapshot() -> UIImage? {
-        return contentView.image
-    }
-    
-    func snapshotSize() -> CGSize {
+    override var snapshotSize: CGSize {
         let length = floor(TextMagnifierCaret.kDiameter / 1.2)
         return CGSize(width: length, height: length)
     }
     
-    func fitSize() -> CGSize {
+    override var fitSize: CGSize {
         return sizeThatFits(CGSize.zero)
     }
     
@@ -257,29 +264,30 @@ fileprivate class TextMagnifierRanged: TextMagnifier {
         return TextMagnifierRanged.kSize
     }
     
-    func setSnapshot(_ snapshot: UIImage?) {
-        if captureFadeAnimation {
-            contentView.layer.removeAnimation(forKey: "contents")
-            let animation = CABasicAnimation()
-            animation.duration = kCaptureDisableFadeTime
-            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            contentView.layer.add(animation, forKey: "contents")
+    override var snapshot: UIImage? {
+        get {
+            return contentView.image
         }
-        contentView.image = snapshot
+        set {
+            if captureFadeAnimation {
+                contentView.layer.removeAnimation(forKey: "contents")
+                let animation = CABasicAnimation()
+                animation.duration = kCaptureDisableFadeTime
+                animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                contentView.layer.add(animation, forKey: "contents")
+            }
+            contentView.image = newValue
+        }
     }
     
-    func snapshot() -> UIImage? {
-        return contentView.image
-    }
-    
-    func snapshotSize() -> CGSize {
+    override var snapshotSize: CGSize {
         var size = CGSize.zero
         size.width = floor((TextMagnifierRanged.kSize.width - 2 * TextMagnifierRanged.kPadding) / TextMagnifierRanged.kMultiple)
         size.height = floor(TextMagnifierRanged.kHeight / TextMagnifierRanged.kMultiple)
         return size
     }
     
-    func fitSize() -> CGSize {
+    override var fitSize: CGSize {
         return sizeThatFits(CGSize.zero)
     }
 

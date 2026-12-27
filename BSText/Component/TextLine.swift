@@ -11,7 +11,7 @@ import UIKit
 /**
  A range in CTRun, used for vertical form.
  */
-public class TextLine: NSObject {
+public class TextLine: NSObject, @unchecked Sendable {
     
     private var firstGlyphPos: CGFloat = 0
     

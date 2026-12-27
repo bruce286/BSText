@@ -9,73 +9,89 @@
 import UIKit
 import CoreFoundation
 
-fileprivate var transactionSet = Set<TextTransaction>()
+@MainActor
+private var transactionSet = Set<TextTransaction>()
 
 private let kRunLoopObserverCallBack: CFRunLoopObserverCallBack = { _, _, _ in
-    if transactionSet.count == 0 {
-        return
-    }
-    let currentSet = transactionSet
-    transactionSet = Set<TextTransaction>()
-    
-    for transaction in currentSet {
-        let _ = transaction.target.perform(transaction.selector)
+    MainActor.assumeIsolated {
+        if transactionSet.isEmpty {
+            return
+        }
+        let currentSet = transactionSet
+        transactionSet.removeAll(keepingCapacity: true)
+        
+        autoreleasepool {
+            for transaction in currentSet {
+                guard let target = transaction.target else { continue }
+                let _ = target.perform(transaction.selector)
+            }
+        }
     }
 }
 
+@MainActor
 private let kTextTransactionSetup: Int = {
-    
     let runloop = CFRunLoopGetMain()
-    
-    let observer = CFRunLoopObserverCreate(kCFAllocatorDefault, CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue, true,  0, kRunLoopObserverCallBack, nil)
+    let observer = CFRunLoopObserverCreate(
+        kCFAllocatorDefault,
+        CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue,
+        true,
+        0,
+        kRunLoopObserverCallBack,
+        nil
+    )
     CFRunLoopAddObserver(runloop, observer, .commonModes)
-    
     return 0
 }()
 
-public class TextTransaction: NSObject {
+public class TextTransaction: NSObject, @unchecked Sendable {
     
-    fileprivate var target: AnyObject
+    fileprivate weak var target: AnyObject?
+    fileprivate let targetIdentifier: ObjectIdentifier
     fileprivate var selector: Selector
     
     @objc(transactionWithTarget:selector:)
     public class func transaction(with target: AnyObject, selector: Selector) -> TextTransaction {
-        
-        let t = TextTransaction(target: target, selector: selector)
-        return t
+        return TextTransaction(target: target, selector: selector)
     }
     
     public init(target: AnyObject, selector: Selector) {
-        
         self.target = target
+        self.targetIdentifier = ObjectIdentifier(target)
         self.selector = selector
-        
         super.init()
     }
     
     @objc public func commit() {
-        
-        let _ = kTextTransactionSetup
-        transactionSet.insert(self)
-    }
-    
-    override public var hash: Int {
-        get {
-            let v1 = selector.hashValue
-            let v2 = target.hash!
-            return v1 ^ v2
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                let _ = kTextTransactionSetup
+                transactionSet.insert(self)
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let _ = kTextTransactionSetup
+                    transactionSet.insert(self)
+                }
+            }
         }
     }
     
+    override public var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(selector)
+        hasher.combine(targetIdentifier)
+        return hasher.finalize()
+    }
+    
     override public func isEqual(_ object: Any?) -> Bool {
-        
-        guard let other = (object as? TextTransaction) else {
+        guard let other = object as? TextTransaction else {
             return false
         }
         if self === other {
             return true
         }
-
-        return other.selector == selector && other.target === self.target
+        return other.selector == selector && other.targetIdentifier == targetIdentifier
     }
 }

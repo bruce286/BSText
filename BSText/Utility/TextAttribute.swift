@@ -100,7 +100,7 @@ import CoreText
  @param range         The text range in `text` (if no range, the range.location is NSNotFound).
  @param rect          The text frame in `containerView` (if no data, the rect is CGRectNull).
  */
-//typealias TextAction = (UIView?, NSAttributedString?, NSRange, CGRect) -> Void
+public typealias TextAction = (_ containerView: UIView?, _ text: NSAttributedString?, _ range: NSRange, _ rect: CGRect) -> Void
 
 
 public class TextAttribute: NSObject {
@@ -171,15 +171,7 @@ public class TextAttribute: NSObject {
     ///< Horizontal ellipsis (U+2026), used for text truncation  "…".
     @objc public static let textTruncationToken = "\u{2026}"
     
-    static var kTextAttributeTypeDic: NSDictionary?
-    
-    @objc public static func textAttributeGetType(name: String) -> TextAttributeType {
-        
-        if let d = kTextAttributeTypeDic {
-            return d.object(forKey: name) as? TextAttributeType ?? TextAttributeType.none
-        }
-        
-        let dic = NSMutableDictionary()
+    private static let kTextAttributeTypeDic: [String: Int] = {
         let All = TextAttributeType.uiKit.rawValue | TextAttributeType.coreText.rawValue | TextAttributeType.bsText.rawValue
         let CoreText_BSText = TextAttributeType.coreText.rawValue | TextAttributeType.bsText.rawValue
         let UIKit_BSText = TextAttributeType.uiKit.rawValue | TextAttributeType.bsText.rawValue
@@ -188,42 +180,43 @@ public class TextAttribute: NSObject {
         let CoreText = TextAttributeType.coreText.rawValue
         let BSText = TextAttributeType.bsText.rawValue
         
-        dic[NSAttributedString.Key.font] = All
-        dic[NSAttributedString.Key.kern] = All
-        dic[NSAttributedString.Key.foregroundColor] = UIKit
-        dic[kCTForegroundColorAttributeName] = CoreText
-        dic[kCTForegroundColorFromContextAttributeName] = CoreText
-        dic[NSAttributedString.Key.backgroundColor] = UIKit
-        dic[NSAttributedString.Key.strokeWidth] = All
-        dic[NSAttributedString.Key.strokeColor] = UIKit
-        dic[kCTStrokeColorAttributeName] = CoreText_BSText
-        dic[NSAttributedString.Key.shadow] = UIKit_BSText
-        dic[NSAttributedString.Key.strikethroughStyle] = UIKit
-        dic[NSAttributedString.Key.underlineStyle] = UIKit_CoreText
-        dic[kCTUnderlineColorAttributeName] = CoreText
-        dic[NSAttributedString.Key.ligature] = All
-        dic[kCTSuperscriptAttributeName] = UIKit //it's a CoreText attrubite, but only supported by UIKit...
-        dic[NSAttributedString.Key.verticalGlyphForm] = All
-        dic[kCTGlyphInfoAttributeName] = CoreText_BSText
-        dic[kCTCharacterShapeAttributeName] = CoreText_BSText
-        dic[kCTRunDelegateAttributeName] = CoreText_BSText
-        dic[kCTBaselineClassAttributeName] = CoreText_BSText
-        dic[kCTBaselineInfoAttributeName] = CoreText_BSText
-        dic[kCTBaselineReferenceInfoAttributeName] = CoreText_BSText
-        dic[kCTWritingDirectionAttributeName] = CoreText_BSText
-        dic[NSAttributedString.Key.paragraphStyle] = All
+        var dic: [String: Int] = [:]
+        dic[NSAttributedString.Key.font.rawValue] = All
+        dic[NSAttributedString.Key.kern.rawValue] = All
+        dic[NSAttributedString.Key.foregroundColor.rawValue] = UIKit
+        dic[kCTForegroundColorAttributeName as String] = CoreText
+        dic[kCTForegroundColorFromContextAttributeName as String] = CoreText
+        dic[NSAttributedString.Key.backgroundColor.rawValue] = UIKit
+        dic[NSAttributedString.Key.strokeWidth.rawValue] = All
+        dic[NSAttributedString.Key.strokeColor.rawValue] = UIKit
+        dic[kCTStrokeColorAttributeName as String] = CoreText_BSText
+        dic[NSAttributedString.Key.shadow.rawValue] = UIKit_BSText
+        dic[NSAttributedString.Key.strikethroughStyle.rawValue] = UIKit
+        dic[NSAttributedString.Key.underlineStyle.rawValue] = UIKit_CoreText
+        dic[kCTUnderlineColorAttributeName as String] = CoreText
+        dic[NSAttributedString.Key.ligature.rawValue] = All
+        dic[kCTSuperscriptAttributeName as String] = UIKit //it's a CoreText attrubite, but only supported by UIKit...
+        dic[NSAttributedString.Key.verticalGlyphForm.rawValue] = All
+        dic[kCTGlyphInfoAttributeName as String] = CoreText_BSText
+        dic[kCTCharacterShapeAttributeName as String] = CoreText_BSText
+        dic[kCTRunDelegateAttributeName as String] = CoreText_BSText
+        dic[kCTBaselineClassAttributeName as String] = CoreText_BSText
+        dic[kCTBaselineInfoAttributeName as String] = CoreText_BSText
+        dic[kCTBaselineReferenceInfoAttributeName as String] = CoreText_BSText
+        dic[kCTWritingDirectionAttributeName as String] = CoreText_BSText
+        dic[NSAttributedString.Key.paragraphStyle.rawValue] = All
         
-        dic[NSAttributedString.Key.strikethroughColor] = UIKit
-        dic[NSAttributedString.Key.underlineColor] = UIKit
-        dic[NSAttributedString.Key.textEffect] = UIKit
-        dic[NSAttributedString.Key.obliqueness] = UIKit
-        dic[NSAttributedString.Key.expansion] = UIKit
-        dic[kCTLanguageAttributeName] = CoreText_BSText
-        dic[NSAttributedString.Key.baselineOffset] = UIKit
-        dic[NSAttributedString.Key.writingDirection] = All
-        dic[NSAttributedString.Key.attachment] = UIKit
-        dic[NSAttributedString.Key.link] = UIKit
-        dic[kCTRubyAnnotationAttributeName] = CoreText
+        dic[NSAttributedString.Key.strikethroughColor.rawValue] = UIKit
+        dic[NSAttributedString.Key.underlineColor.rawValue] = UIKit
+        dic[NSAttributedString.Key.textEffect.rawValue] = UIKit
+        dic[NSAttributedString.Key.obliqueness.rawValue] = UIKit
+        dic[NSAttributedString.Key.expansion.rawValue] = UIKit
+        dic[kCTLanguageAttributeName as String] = CoreText_BSText
+        dic[NSAttributedString.Key.baselineOffset.rawValue] = UIKit
+        dic[NSAttributedString.Key.writingDirection.rawValue] = All
+        dic[NSAttributedString.Key.attachment.rawValue] = UIKit
+        dic[NSAttributedString.Key.link.rawValue] = UIKit
+        dic[kCTRubyAnnotationAttributeName as String] = CoreText
         
         dic[TextAttribute.textBackedStringAttributeName] = BSText
         dic[TextAttribute.textBindingAttributeName] = BSText
@@ -237,10 +230,14 @@ public class TextAttribute: NSObject {
         dic[TextAttribute.textAttachmentAttributeName] = BSText
         dic[TextAttribute.textHighlightAttributeName] = BSText
         dic[TextAttribute.textGlyphTransformAttributeName] = BSText
-        
-        kTextAttributeTypeDic = (dic.copy() as! NSDictionary)
-        
-        return kTextAttributeTypeDic!.object(forKey: name) as? TextAttributeType ?? TextAttributeType.none
+        return dic
+    }()
+    
+    @objc public static func textAttributeGetType(name: String) -> TextAttributeType {
+        guard let raw = kTextAttributeTypeDic[name] else {
+            return .none
+        }
+        return TextAttributeType(rawValue: raw) ?? .none
     }
 }
 
@@ -253,7 +250,7 @@ public class TextAttribute: NSObject {
  It may used for copy/paste plain text from attributed string.
  Example: If :) is replace by a custom emoji (such as😊), the backed string can be set to @":)".
  */
-public class TextBackedString: NSObject, NSCoding, NSCopying, NSSecureCoding {
+public class TextBackedString: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
     
     @objc public var string: String?
     
@@ -301,7 +298,7 @@ public class TextBackedString: NSObject, NSCoding, NSCopying, NSSecureCoding {
  TextView will treat the range of text as a single character during text
  selection and edit.
  */
-public class TextBinding: NSObject, NSCoding, NSCopying, NSSecureCoding {
+public class TextBinding: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
     
     @objc public var deleteConfirm = false
     
@@ -349,7 +346,7 @@ public class TextBinding: NSObject, NSCoding, NSCopying, NSSecureCoding {
  
  It's similar to `NSShadow`, but offers more options.
  */
-public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding {
+public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
     
     /*/< shadow color */
     @objc public var color: UIColor?
@@ -385,22 +382,18 @@ public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding {
     @objc(shadowWithNSShadow:)
     public class func shadow(with nsShadow: NSShadow?) -> TextShadow? {
         
-        guard let _ = nsShadow else {
+        guard let nsShadow = nsShadow else {
             return nil
         }
         
         let shadow = TextShadow()
-        shadow.offset = nsShadow!.shadowOffset
-        shadow.radius = nsShadow!.shadowBlurRadius
-        let color = nsShadow!.shadowColor
-        
-        if color != nil {
-            var c: UIColor?
-            if CGColor.typeID == CFGetTypeID(color! as CFTypeRef) {
-                c = UIColor(cgColor: color! as! CGColor)
-            }
-            if (color is UIColor) {
-                shadow.color = c!
+        shadow.offset = nsShadow.shadowOffset
+        shadow.radius = nsShadow.shadowBlurRadius
+        if let color = nsShadow.shadowColor {
+            if let uiColor = color as? UIColor {
+                shadow.color = uiColor
+            } else if CFGetTypeID(color as CFTypeRef) == CGColor.typeID {
+                shadow.color = UIColor(cgColor: color as! CGColor)
             }
         }
         
@@ -421,6 +414,7 @@ public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding {
         aCoder.encode(color, forKey: "color")
         aCoder.encode(Float(radius), forKey: "radius")
         aCoder.encode(offset, forKey: "offset")
+        aCoder.encode(Int(blendMode.rawValue), forKey: "blendMode")
         aCoder.encode(subShadow, forKey: "subShadow")
     }
     
@@ -430,6 +424,10 @@ public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding {
         color = aDecoder.decodeObject(forKey: "color") as? UIColor
         radius = CGFloat(aDecoder.decodeFloat(forKey: "radius"))
         offset = aDecoder.decodeCGSize(forKey: "offset")
+        if aDecoder.containsValue(forKey: "blendMode"),
+           let mode = CGBlendMode(rawValue: Int32(truncatingIfNeeded: aDecoder.decodeInteger(forKey: "blendMode"))) {
+            blendMode = mode
+        }
         subShadow = aDecoder.decodeObject(forKey: "subShadow") as? TextShadow
     }
     
@@ -441,6 +439,7 @@ public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding {
         one.color = color
         one.radius = radius
         one.offset = offset
+        one.blendMode = blendMode
         one.subShadow = subShadow?.copy() as? TextShadow
         
         return one
@@ -460,7 +459,7 @@ public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding {
  When it's used as underline, the line is drawn below text glyphs;
  when it's used as strikethrough, the line is drawn above text glyphs.
  */
-public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding {
+public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
     
     /*/< line style */
     @objc public var style = TextLineStyle.none
@@ -507,14 +506,16 @@ public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding {
         aCoder.encode(style.rawValue, forKey: "style")
         aCoder.encode(width, forKey: "width")
         aCoder.encode(color, forKey: "color")
+        aCoder.encode(shadow, forKey: "shadow")
     }
     
     public required init?(coder aDecoder: NSCoder) {
         super.init()
         
-        style = TextLineStyle(rawValue: aDecoder.decodeInteger(forKey: "style"))!
+        style = TextLineStyle(rawValue: aDecoder.decodeInteger(forKey: "style")) ?? .none
         width = aDecoder.decodeObject(forKey: "width") as? NSNumber
         color = aDecoder.decodeObject(forKey: "color") as? UIColor
+        shadow = aDecoder.decodeObject(forKey: "shadow") as? TextShadow
     }
     
     // MARK: - NSCopying
@@ -524,6 +525,7 @@ public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding {
         one.style = style
         one.width = width
         one.color = color
+        one.shadow = shadow?.copy() as? TextShadow
         return one
     }
     
@@ -547,7 +549,7 @@ public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding {
  │ Text │
  ╰──────╯
  */
-public class TextBorder: NSObject, NSCoding, NSCopying, NSSecureCoding {
+public class TextBorder: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
     
     /*/< border line style */
     @objc public var lineStyle = TextLineStyle.single
@@ -615,14 +617,14 @@ public class TextBorder: NSObject, NSCoding, NSCopying, NSSecureCoding {
     
     public required init?(coder aDecoder: NSCoder) {
         super.init()
-        lineStyle = TextLineStyle(rawValue: aDecoder.decodeInteger(forKey: "lineStyle"))!
+        lineStyle = TextLineStyle(rawValue: aDecoder.decodeInteger(forKey: "lineStyle")) ?? .single
         strokeWidth = CGFloat(aDecoder.decodeFloat(forKey: "strokeWidth"))
-        strokeColor = aDecoder.decodeObject(forKey: "strokeColor") as! UIColor?
-        lineJoin = CGLineJoin(rawValue: aDecoder.decodeInt32(forKey: "lineJoin"))!  // join
+        strokeColor = aDecoder.decodeObject(forKey: "strokeColor") as? UIColor
+        lineJoin = CGLineJoin(rawValue: aDecoder.decodeInt32(forKey: "lineJoin")) ?? .miter
         insets = aDecoder.decodeUIEdgeInsets(forKey: "insets")
         cornerRadius = CGFloat(aDecoder.decodeFloat(forKey: "cornerRadius"))
-        shadow = aDecoder.decodeObject(forKey: "shadow") as! TextShadow?
-        fillColor = aDecoder.decodeObject(forKey: "fillColor") as! UIColor?
+        shadow = aDecoder.decodeObject(forKey: "shadow") as? TextShadow
+        fillColor = aDecoder.decodeObject(forKey: "fillColor") as? UIColor
     }
     
     // MARK: - NSCopying
@@ -650,7 +652,7 @@ public class TextBorder: NSObject, NSCoding, NSCopying, NSSecureCoding {
  then it will be drawn to CGContext; if the content is `UIView` or `CALayer`,
  then it will be added to the text container's view or layer.
  */
-public class TextAttachment: NSObject, NSCoding, NSCopying, NSSecureCoding {
+public class TextAttachment: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
     
     /*/< Supported type: UIImage, UIView, CALayer */
     @objc public var content: Any?
@@ -677,6 +679,7 @@ public class TextAttachment: NSObject, NSCoding, NSCopying, NSSecureCoding {
     // MARK: - NSCoding
     public func encode(with aCoder: NSCoder) {
         aCoder.encode(content, forKey: "content")
+        aCoder.encode(contentMode.rawValue, forKey: "contentMode")
         aCoder.encode(contentInsets, forKey: "contentInsets")
         aCoder.encode(userInfo, forKey: "userInfo")
     }
@@ -684,6 +687,10 @@ public class TextAttachment: NSObject, NSCoding, NSCopying, NSSecureCoding {
     required public init?(coder aDecoder: NSCoder) {
         super.init()
         content = aDecoder.decodeObject(forKey: "content")
+        if aDecoder.containsValue(forKey: "contentMode"),
+           let mode = UIView.ContentMode(rawValue: aDecoder.decodeInteger(forKey: "contentMode")) {
+            contentMode = mode
+        }
         contentInsets = aDecoder.decodeUIEdgeInsets(forKey: "contentInsets")
         userInfo = aDecoder.decodeObject(forKey: "userInfo") as? NSDictionary
     }
@@ -697,6 +704,7 @@ public class TextAttachment: NSObject, NSCoding, NSCopying, NSSecureCoding {
         } else {
             one.content = content
         }
+        one.contentMode = contentMode
         one.contentInsets = contentInsets
         one.userInfo = userInfo?.copy() as? NSDictionary
         return one
@@ -718,7 +726,7 @@ public class TextAttachment: NSObject, NSCoding, NSCopying, NSSecureCoding {
  highlighted state, the `attributes` in `TextHighlight` will be used to modify
  (set or remove) the original attributes in the range for display.
  */
-public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding {
+public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
     
     /**
      Attributes that you can apply to text in an attributed string when highlight.
@@ -790,21 +798,25 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding {
     public func encode(with aCoder: NSCoder) {
         let data = TextArchiver.archivedData(withRootObject: attributes)
         aCoder.encode(data, forKey: "attributes")
+        aCoder.encode(userInfo, forKey: "userInfo")
     }
     
     required public init?(coder aDecoder: NSCoder) {
         super.init()
-        
-        let data = aDecoder.decodeObject(forKey: "attributes") as? Data
-        if let attr = (TextUnarchiver.unarchiveObject(with: data!) as? [NSAttributedString.Key : Any]) {
+        if let data = aDecoder.decodeObject(forKey: "attributes") as? Data,
+           let attr = TextUnarchiver.unarchiveObject(with: data) as? [NSAttributedString.Key : Any] {
             attributes = attr
         }
+        userInfo = aDecoder.decodeObject(forKey: "userInfo") as? NSDictionary
     }
     
     // MARK: - NSCopying
     public func copy(with zone: NSZone? = nil) -> Any {
         let one = TextHighlight()
         one.attributes = self.attributes
+        one.userInfo = self.userInfo
+        one.tapAction = self.tapAction
+        one.longPressAction = self.longPressAction
         return one
     }
     
@@ -867,7 +879,7 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding {
             setTextAttribute(TextAttribute.textShadowAttributeName, value: shadow)
         }
         get {
-            fatalError("Here have not getter")
+            return attributes[NSAttributedString.Key(rawValue: TextAttribute.textShadowAttributeName)] as? TextShadow
         }
     }
     
@@ -876,7 +888,7 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding {
             setTextAttribute(TextAttribute.textInnerShadowAttributeName, value: shadow)
         }
         get {
-            fatalError("Here have not getter")
+            return attributes[NSAttributedString.Key(rawValue: TextAttribute.textInnerShadowAttributeName)] as? TextShadow
         }
     }
     
@@ -885,7 +897,7 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding {
             setTextAttribute(TextAttribute.textUnderlineAttributeName, value: underline)
         }
         get {
-            fatalError("Here have not getter")
+            return attributes[NSAttributedString.Key(rawValue: TextAttribute.textUnderlineAttributeName)] as? TextDecoration
         }
     }
     
@@ -894,7 +906,7 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding {
             setTextAttribute(TextAttribute.textStrikethroughAttributeName, value: strikethrough)
         }
         get {
-            fatalError("Here have not getter")
+            return attributes[NSAttributedString.Key(rawValue: TextAttribute.textStrikethroughAttributeName)] as? TextDecoration
         }
     }
     
@@ -903,7 +915,7 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding {
             setTextAttribute(TextAttribute.textBackgroundBorderAttributeName, value: border)
         }
         get {
-            fatalError("Here have not getter")
+            return attributes[NSAttributedString.Key(rawValue: TextAttribute.textBackgroundBorderAttributeName)] as? TextBorder
         }
     }
     
@@ -912,7 +924,7 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding {
             setTextAttribute(TextAttribute.textBorderAttributeName, value: border)
         }
         get {
-            fatalError("Here have not getter")
+            return attributes[NSAttributedString.Key(rawValue: TextAttribute.textBorderAttributeName)] as? TextBorder
         }
     }
     
@@ -921,7 +933,7 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding {
             setTextAttribute(TextAttribute.textAttachmentAttributeName, value: attachment)
         }
         get {
-            fatalError("Here have not getter")
+            return attributes[NSAttributedString.Key(rawValue: TextAttribute.textAttachmentAttributeName)] as? TextAttachment
         }
     }
 }

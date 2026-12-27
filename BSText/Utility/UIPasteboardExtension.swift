@@ -7,11 +7,36 @@
 //
 
 import UIKit
-import MobileCoreServices
+#if canImport(UniformTypeIdentifiers)
+import UniformTypeIdentifiers
+#endif
 
 #if canImport(YYImage)
 import YYImage
 #endif
+
+private enum PasteboardUTType {
+    static var png: String {
+        if #available(iOS 14.0, *) { return UTType.png.identifier }
+        return "public.png"
+    }
+    static var jpeg: String {
+        if #available(iOS 14.0, *) { return UTType.jpeg.identifier }
+        return "public.jpeg"
+    }
+    static var gif: String {
+        if #available(iOS 14.0, *) { return UTType.gif.identifier }
+        return "com.compuserve.gif"
+    }
+    static var webP: String {
+        if #available(iOS 14.0, *) { return UTType.webP.identifier }
+        return "public.webp"
+    }
+    static var image: String {
+        if #available(iOS 14.0, *) { return UTType.image.identifier }
+        return "public.image"
+    }
+}
 
 /**
  Extend UIPasteboard to support image and attributed string.
@@ -19,17 +44,18 @@ import YYImage
 extension UIPasteboard {
     
     @objc public static let UTTypeAttributedString = "com.BlueSky.PasteboardAttributedString"
-    @objc public static let UTTypeWEBP = "com.google.webp"
+    @objc public static let UTTypeWEBP = "public.webp"
+    private static let legacyWEBPIdentifier = "com.google.webp"
     
     /*/< PNG file data */
     @objc public var bs_PNGData: Data? {
         set {
             if let aData = newValue {
-                setData(aData, forPasteboardType: kUTTypePNG as String)
+                setData(aData, forPasteboardType: PasteboardUTType.png)
             }
         }
         get {
-            return data(forPasteboardType: kUTTypePNG as String)
+            return data(forPasteboardType: PasteboardUTType.png)
         }
     }
     
@@ -37,11 +63,11 @@ extension UIPasteboard {
     @objc public var bs_JPEGData: Data? {
         set {
             if let aData = newValue {
-                setData(aData, forPasteboardType: kUTTypeJPEG as String)
+                setData(aData, forPasteboardType: PasteboardUTType.jpeg)
             }
         }
         get {
-            return data(forPasteboardType: kUTTypeJPEG as String)
+            return data(forPasteboardType: PasteboardUTType.jpeg)
         }
     }
     
@@ -49,11 +75,11 @@ extension UIPasteboard {
     @objc public var bs_GIFData: Data? {
         set {
             if let aData = newValue {
-                setData(aData, forPasteboardType: kUTTypeGIF as String)
+                setData(aData, forPasteboardType: PasteboardUTType.gif)
             }
         }
         get {
-            return data(forPasteboardType: kUTTypeGIF as String)
+            return data(forPasteboardType: PasteboardUTType.gif)
         }
     }
     
@@ -61,11 +87,11 @@ extension UIPasteboard {
     @objc public var bs_WEBPData: Data? {
         set {
             if let aData = newValue {
-                setData(aData, forPasteboardType: UIPasteboard.UTTypeWEBP)
+                setData(aData, forPasteboardType: PasteboardUTType.webP)
             }
         }
         get {
-            return data(forPasteboardType: UIPasteboard.UTTypeWEBP)
+            return data(forPasteboardType: PasteboardUTType.webP) ?? data(forPasteboardType: UIPasteboard.legacyWEBPIdentifier)
         }
     }
     
@@ -73,11 +99,11 @@ extension UIPasteboard {
     @objc public var bs_ImageData: Data? {
         set {
             if let aData = newValue {
-                setData(aData, forPasteboardType: kUTTypeImage as String)
+                setData(aData, forPasteboardType: PasteboardUTType.image)
             }
         }
         get {
-            return data(forPasteboardType: kUTTypeImage as String)
+            return data(forPasteboardType: PasteboardUTType.image)
         }
     }
     
@@ -87,16 +113,19 @@ extension UIPasteboard {
     @objc public var bs_AttributedString: NSAttributedString? {
         
         set {
-            string = newValue?.bs_plainText(for: NSRange(location: 0, length: newValue!.length))
+            guard let attrValue = newValue else {
+                string = nil
+                return
+            }
+            let fullRange = NSRange(location: 0, length: attrValue.length)
+            string = attrValue.bs_plainText(for: fullRange)
             
-            if let data = newValue?.bs_archiveToData() {
-                
+            if let data = attrValue.bs_archiveToData() {
                 let item = [UIPasteboard.UTTypeAttributedString: data]
-                
                 self.addItems([item])
             }
             
-            newValue?.enumerateAttribute(NSAttributedString.Key(rawValue: TextAttribute.textAttachmentAttributeName), in: NSRange(location: 0, length: newValue!.length), options: .longestEffectiveRangeNotRequired, using: { atta, range, stop in
+            attrValue.enumerateAttribute(NSAttributedString.Key(rawValue: TextAttribute.textAttachmentAttributeName), in: fullRange, options: .longestEffectiveRangeNotRequired, using: { atta, range, stop in
                 
                 guard let attachment = atta as? TextAttachment else {
                     return
@@ -104,10 +133,10 @@ extension UIPasteboard {
                 
                 // save image
                 var simpleImage: UIImage? = nil
-                if (attachment.content is UIImage) {
-                    simpleImage = attachment.content as? UIImage
-                } else if (attachment.content is UIImageView) {
-                    simpleImage = (attachment.content as? UIImageView)?.image
+                if let img = attachment.content as? UIImage {
+                    simpleImage = img
+                } else if let imgView = attachment.content as? UIImageView {
+                    simpleImage = Thread.isMainThread ? MainActor.assumeIsolated { imgView.image } : nil
                 }
 
                 if let anImage = simpleImage {
@@ -117,32 +146,21 @@ extension UIPasteboard {
                 
                 #if canImport(YYImage)
                 // save animated image
-                if (attachment.content is UIImageView) {
-                    let imageView = attachment.content as! UIImageView
-                    
-                    let image: UIImage? = imageView.image
-                    if (image is YYImage) {
-                        
-                        if let data = image?.value(forKey: "animatedImageData") as? Data {
-                            let type = image?.value(forKey: "animatedImageType") as? UInt ?? 0
-                            switch type {
-                            case YYImageType.GIF.rawValue:
-                                let s = kUTTypeGIF as String
-                                let item = [s: data]
-                                addItems([item])
-                            case YYImageType.PNG.rawValue:
-                                // APNG
-                                let s = kUTTypePNG as String
-                                let item = [s: data]
-                                addItems([item])
-                            case YYImageType.webP.rawValue:
-                                let s = UIPasteboard.UTTypeWEBP as String
-                                let item = [s: data]
-                                addItems([item])
-                            default:
-                                break
-                            }
-                        }
+                if let imageView = attachment.content as? UIImageView,
+                   let image = Thread.isMainThread ? MainActor.assumeIsolated { imageView.image } : nil,
+                   image is YYImage,
+                   let data = image.value(forKey: "animatedImageData") as? Data {
+                    let type = image.value(forKey: "animatedImageType") as? UInt ?? 0
+                    switch type {
+                    case YYImageType.GIF.rawValue:
+                        addItems([[PasteboardUTType.gif: data]])
+                    case YYImageType.PNG.rawValue:
+                        // APNG
+                        addItems([[PasteboardUTType.png: data]])
+                    case YYImageType.webP.rawValue:
+                        addItems([[PasteboardUTType.webP: data]])
+                    default:
+                        break
                     }
                 }
                 #endif

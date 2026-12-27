@@ -60,12 +60,16 @@ public class TextPosition: UITextPosition, NSCopying {
         self.affinity = affinity
     }
     
-    public func copy(with zone: NSZone? = nil) -> Any {
-        return TextPosition.position(with: self.offset, affinity: self.affinity)
+    nonisolated public func copy(with zone: NSZone? = nil) -> Any {
+        return MainActor.assumeIsolated {
+            TextPosition.position(with: self.offset, affinity: self.affinity)
+        }
     }
     
-    public override var description: String {
-        return "<\(type(of: self)): \(String(format: "%p", self))> (\(offset)\(affinity == TextAffinity.forward ? "F" : "B"))"
+    nonisolated public override var description: String {
+        return MainActor.assumeIsolated {
+            "<\(type(of: self)): \(String(format: "%p", self))> (\(offset)\(affinity == TextAffinity.forward ? "F" : "B"))"
+        }
     }
     
     public func hash() -> Int {
@@ -194,24 +198,29 @@ public class TextRange: UITextRange, NSCopying {
         return TextRange.init()
     }
     
-    public func copy(with zone: NSZone? = nil) -> Any {
-        let e = TextRange.range(with: self.start, end: self.end)
-        return e
+    nonisolated public func copy(with zone: NSZone? = nil) -> Any {
+        return MainActor.assumeIsolated {
+            TextRange.range(with: self.start, end: self.end)
+        }
     }
     
-    public override var description: String {
-        return "<\(type(of: self)): \(String(format: "%p", self))> (\(_start.offset), \(end.offset - start.offset))\(end.affinity == TextAffinity.forward ? "F" : "B")"
+    nonisolated public override var description: String {
+        return MainActor.assumeIsolated {
+            "<\(type(of: self)): \(String(format: "%p", self))> (\(_start.offset), \(end.offset - start.offset))\(end.affinity == TextAffinity.forward ? "F" : "B")"
+        }
     }
     
     func hash() -> Int {
         return (MemoryLayout<Int>.size == 8 ? Int(CFSwapInt64(UInt64(start.hash()))) : Int(CFSwapInt32(UInt32(start.hash()))) + end.hash())
     }
     
-    override public func isEqual(_ object: Any?) -> Bool {
-        guard let o = object as! TextRange? else {
+    nonisolated override public func isEqual(_ object: Any?) -> Bool {
+        guard let o = object as? TextRange else {
             return false
         }
-        return start.isEqual(o.start) && end.isEqual(o.end)
+        return MainActor.assumeIsolated {
+            start.isEqual(o.start) && end.isEqual(o.end)
+        }
     }
 }
 
@@ -235,8 +244,8 @@ public class TextSelectionRect: UITextSelectionRect, NSCopying {
         }
     }
     
-    private var _writingDirection: UITextWritingDirection = .natural
-    @objc override public var writingDirection: UITextWritingDirection {
+    private var _writingDirection: NSWritingDirection = .natural
+    @objc override public var writingDirection: NSWritingDirection {
         set {
             _writingDirection = newValue
         }
@@ -275,13 +284,16 @@ public class TextSelectionRect: UITextSelectionRect, NSCopying {
         }
     }
     
-    public func copy(with zone: NSZone? = nil) -> Any {
-        let one = TextSelectionRect()
-        one.rect = self.rect
-        one.writingDirection = self.writingDirection
-        one.containsStart = self.containsStart
-        one.containsEnd = self.containsEnd
-        one.isVertical = self.isVertical
-        return one
+    nonisolated public func copy(with zone: NSZone? = nil) -> Any {
+        let copy: TextSelectionRect = MainActor.assumeIsolated {
+            let one = TextSelectionRect()
+            one.rect = self.rect
+            one.writingDirection = self.writingDirection
+            one.containsStart = self.containsStart
+            one.containsEnd = self.containsEnd
+            one.isVertical = self.isVertical
+            return one
+        }
+        return copy
     }
 }

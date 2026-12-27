@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  spm-and-framework-tests:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: xcodebuild -version && swift --version
+
+      - name: Pick iOS Simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available iPhone --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d.keys(), reverse=True) for x in d[k] if x['isAvailable']))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Test SPM Package (BSText + BSTextSwiftUI)
+        run: |
+          xcodebuild test \
+            -scheme BSText-Package \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Test Framework Xcode Project
+        run: |
+          xcodebuild test \
+            -project Framework/BSText.xcodeproj \
+            -scheme BSText \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO

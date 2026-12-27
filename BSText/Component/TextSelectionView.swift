@@ -45,9 +45,10 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
         mirror.layer.cornerRadius = layer.cornerRadius
     }
     
-    func setBackgroundColor(_ backgroundColor: UIColor?) {
-        super.backgroundColor = backgroundColor
-        mirror.backgroundColor = backgroundColor
+    override public var backgroundColor: UIColor? {
+        didSet {
+            mirror.backgroundColor = backgroundColor
+        }
     }
 }
 
@@ -240,7 +241,7 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
     @objc public private(set) var startGrabber = SelectionGrabber()
     @objc public private(set) var endGrabber = SelectionGrabber()
     
-    private var caretTimer: Timer?
+    private nonisolated(unsafe) var caretTimer: Timer?
     private lazy var markViews: [UIView] = []
     
     override init(frame: CGRect) {

@@ -9,30 +9,47 @@ let package = Package(
     products: [
         .library(
             name: "BSText",
-            targets: ["BSText"])
-    ],
-    dependencies: [
-        .package(url: "https://github.com/ibireme/YYImage.git", from: "1.0.4")
+            targets: ["BSText"]
+        ),
+        .library(
+            name: "BSTextSwiftUI",
+            targets: ["BSTextSwiftUI"]
+        )
     ],
     targets: [
         .target(
             name: "BSText",
             path: "BSText",
-            sources: [
-                ".",
-                "Component",
-                "String",
-                "Utility",
-                "SwiftUI"
+            exclude: [
+                "BSText.h",
+                "SwiftUI",
+                "Adapters"
             ],
-            publicHeadersPath: ".",
-            cSettings: [
-                .headerSearchPath(".")
+            resources: [
+                .copy("PrivacyInfo.xcprivacy")
+            ],
+            swiftSettings: [
+                .enableExperimentalFeature("StrictConcurrency")
             ],
             linkerSettings: [
                 .linkedFramework("CoreText"),
                 .linkedFramework("CoreGraphics"),
-                .linkedFramework("UIKit")
-            ])
+                .linkedFramework("UIKit"),
+                .linkedFramework("ImageIO")
+            ]
+        ),
+        .target(
+            name: "BSTextSwiftUI",
+            dependencies: ["BSText"],
+            path: "BSText/SwiftUI",
+            swiftSettings: [
+                .enableExperimentalFeature("StrictConcurrency")
+            ]
+        ),
+        .testTarget(
+            name: "BSTextTests",
+            dependencies: ["BSText", "BSTextSwiftUI"],
+            path: "Tests/BSTextTests"
+        )
     ]
 )

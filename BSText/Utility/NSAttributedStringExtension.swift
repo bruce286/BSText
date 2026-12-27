@@ -7,9 +7,6 @@
 //
 
 import UIKit
-#if canImport(YYImage)
-import YYImage
-#endif
 
 /**
  Get pre-defined attributes from attributed string.
@@ -667,8 +664,8 @@ extension NSAttributedString {
     public func bs_color(at index: Int) -> UIColor? {
         var color = bs_attribute(NSAttributedString.Key.foregroundColor, at: index) as? UIColor
         if color == nil {
-            let ref = bs_attribute(NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String), at: index)
-            if let aRef = ref {
+            if let aRef = bs_attribute(NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String), at: index),
+               CFGetTypeID(aRef as CFTypeRef) == CGColor.typeID {
                 color = UIColor(cgColor: aRef as! CGColor)
             }
         }
@@ -696,8 +693,8 @@ extension NSAttributedString {
     public func bs_strokeColor(at index: Int) -> UIColor? {
         var color = bs_attribute(NSAttributedString.Key.strokeColor, at: index)
         if color == nil {
-            let ref = bs_attribute(NSAttributedString.Key(rawValue: kCTStrokeColorAttributeName as String), at: index)
-            if let aRef = ref {
+            if let aRef = bs_attribute(NSAttributedString.Key(rawValue: kCTStrokeColorAttributeName as String), at: index),
+               CFGetTypeID(aRef as CFTypeRef) == CGColor.typeID {
                 color = UIColor(cgColor: aRef as! CGColor)
             }
         }
@@ -711,8 +708,10 @@ extension NSAttributedString {
     
     @objc(bs_strikethroughStyleAtIndex:)
     public func bs_strikethroughStyle(at index: Int) -> NSUnderlineStyle {
-        let style = bs_attribute(NSAttributedString.Key.strikethroughStyle, at: index)
-        return NSUnderlineStyle(rawValue: style as! Int)
+        guard let raw = bs_attribute(NSAttributedString.Key.strikethroughStyle, at: index) as? Int else {
+            return []
+        }
+        return NSUnderlineStyle(rawValue: raw)
     }
     
     @objc(bs_strikethroughColorAtIndex:)
@@ -722,8 +721,10 @@ extension NSAttributedString {
     
     @objc(bs_underlineStyleAtIndex:)
     public func bs_underlineStyle(at index: Int) -> NSUnderlineStyle {
-        let style = bs_attribute(NSAttributedString.Key.underlineStyle, at: index)
-        return NSUnderlineStyle(rawValue: style as! Int)
+        guard let raw = bs_attribute(NSAttributedString.Key.underlineStyle, at: index) as? Int else {
+            return []
+        }
+        return NSUnderlineStyle(rawValue: raw)
     }
     
     @objc(bs_underlineColorAtIndex:)
@@ -731,8 +732,8 @@ extension NSAttributedString {
         var color: UIColor? = nil
         color = bs_attribute(NSAttributedString.Key.underlineColor, at: index) as? UIColor
         if color == nil {
-            let ref = bs_attribute(NSAttributedString.Key(rawValue: kCTUnderlineColorAttributeName as String), at: index)
-            if let aRef = ref {
+            if let aRef = bs_attribute(NSAttributedString.Key(rawValue: kCTUnderlineColorAttributeName as String), at: index),
+               CFGetTypeID(aRef as CFTypeRef) == CGColor.typeID {
                 color = UIColor(cgColor: aRef as! CGColor)
             }
         }
@@ -1004,7 +1005,7 @@ extension NSAttributedString {
     
     @objc(bs_textBackgroundBorderAtIndex:)
     public func bs_textBackgroundBorder(at index: Int) -> TextBorder? {
-        return bs_attribute(NSAttributedString.Key(rawValue: TextAttribute.textBackedStringAttributeName), at: index) as? TextBorder
+        return bs_attribute(NSAttributedString.Key(rawValue: TextAttribute.textBackgroundBorderAttributeName), at: index) as? TextBorder
     }
     
     /**
@@ -1021,11 +1022,10 @@ extension NSAttributedString {
     
     @objc(bs_textGlyphTransformAtIndex:)
     public func bs_textGlyphTransform(at index: Int) -> CGAffineTransform {
-        let value: NSValue? = bs_attribute(NSAttributedString.Key(rawValue: TextAttribute.textGlyphTransformAttributeName), at: index) as? NSValue
-        if value == nil {
+        guard let value = bs_attribute(NSAttributedString.Key(rawValue: TextAttribute.textGlyphTransformAttributeName), at: index) as? NSValue else {
             return .identity
         }
-        return (value?.cgAffineTransformValue)!
+        return value.cgAffineTransformValue
     }
     
     
@@ -1168,22 +1168,13 @@ extension NSAttributedString {
      
      @return An attributed string, or nil if an error occurs.
      */
+    @MainActor
     @objc(bs_attachmentStringWithEmojiImage:fontSize:)
     public class func bs_attachmentString(with emojiImage: UIImage?, fontSize: CGFloat) -> NSMutableAttributedString? {
         guard let image = emojiImage, fontSize > 0 else {
             return nil
         }
-        var hasAnim = false
-        if (image.images?.count ?? 0) > 1 {
-            hasAnim = true
-        } else {
-            #if canImport(YYImage)
-            let frameCount = (image as? YYImage)?.animatedImageFrameCount() ?? 0
-            if frameCount > 1 {
-                hasAnim = true
-            }
-            #endif
-        }
+        let hasAnim = BSTextImagePipeline.shared.loader.isAnimatedImage(image)
         let ascent = TextUtilities.textEmojiGetAscent(with: fontSize)
         let descent = TextUtilities.textEmojiGetDescent(with: fontSize)
         let bounding: CGRect = TextUtilities.textEmojiGetGlyphBoundingRect(with: fontSize)
@@ -1196,14 +1187,8 @@ extension NSAttributedString {
         attachment.contentInsets = UIEdgeInsets(top: ascent - (bounding.size.height + bounding.origin.y), left: bounding.origin.x, bottom: descent + bounding.origin.y, right: bounding.origin.x)
 
         if hasAnim {
-            #if canImport(YYImage)
-            let view = YYAnimatedImageView()
-            #else
-            let view = UIImageView()
-            #endif
-            
+            let view = BSTextImagePipeline.shared.loader.makeImageView(for: image)
             view.frame = bounding
-            view.image = image
             view.contentMode = .scaleAspectFit
             attachment.content = view
         } else {
@@ -1253,7 +1238,26 @@ extension NSAttributedString {
         return shared
     }
     
-    static var failSet: Set<AnyHashable>?
+    private static let uiKitUnsupportedAttributeKeys: Set<String> = [
+        kCTGlyphInfoAttributeName as String,
+        "CTCharacterShape",
+        kCTLanguageAttributeName as String,
+        kCTRunDelegateAttributeName as String,
+        kCTBaselineClassAttributeName as String,
+        kCTBaselineInfoAttributeName as String,
+        kCTBaselineReferenceInfoAttributeName as String,
+        kCTRubyAnnotationAttributeName as String,
+        TextAttribute.textShadowAttributeName,
+        TextAttribute.textInnerShadowAttributeName,
+        TextAttribute.textUnderlineAttributeName,
+        TextAttribute.textStrikethroughAttributeName,
+        TextAttribute.textBorderAttributeName,
+        TextAttribute.textBackgroundBorderAttributeName,
+        TextAttribute.textBlockBorderAttributeName,
+        TextAttribute.textAttachmentAttributeName,
+        TextAttribute.textHighlightAttributeName,
+        TextAttribute.textGlyphTransformAttributeName
+    ]
     
     /**
      If YES, it can be drawn with the [drawWithRect:options:context:] method or displayed with UIKit.
@@ -1264,33 +1268,7 @@ extension NSAttributedString {
      in UIKit, it may lose some attribute, or even crash the app.
      */
     @objc public func bs_canDrawWithUIKit() -> Bool {
-        
-        if (NSAttributedString.failSet == nil) {
-            var failSet = Set<AnyHashable>()
-            let _ = failSet.insert(kCTGlyphInfoAttributeName)
-            let _ = failSet.insert(kCTCharacterShapeAttributeName)
-            let _ = failSet.insert(kCTLanguageAttributeName)
-            let _ = failSet.insert(kCTRunDelegateAttributeName)
-            let _ = failSet.insert(kCTBaselineClassAttributeName)
-            let _ = failSet.insert(kCTBaselineInfoAttributeName)
-            let _ = failSet.insert(kCTBaselineReferenceInfoAttributeName)
-            let _ = failSet.insert(kCTRubyAnnotationAttributeName)
-            let _ = failSet.insert(TextAttribute.textShadowAttributeName)
-            let _ = failSet.insert(TextAttribute.textInnerShadowAttributeName)
-            let _ = failSet.insert(TextAttribute.textUnderlineAttributeName)
-            let _ = failSet.insert(TextAttribute.textStrikethroughAttributeName)
-            let _ = failSet.insert(TextAttribute.textBorderAttributeName)
-            let _ = failSet.insert(TextAttribute.textBackgroundBorderAttributeName)
-            let _ = failSet.insert(TextAttribute.textBlockBorderAttributeName)
-            let _ = failSet.insert(TextAttribute.textAttachmentAttributeName)
-            let _ = failSet.insert(TextAttribute.textHighlightAttributeName)
-            let _ = failSet.insert(TextAttribute.textGlyphTransformAttributeName)
-
-            NSAttributedString.failSet = failSet
-        }
-
-        let failSet = NSAttributedString.failSet!
-
+        let failSet = NSAttributedString.uiKitUnsupportedAttributeKeys
         var result = true
         enumerateAttributes(in: bs_rangeOfAll, options: .longestEffectiveRangeNotRequired, using: { (attrs, range, stop) in
             if attrs.count == 0 {
@@ -1653,7 +1631,7 @@ extension NSMutableAttributedString {
     
     public override var bs_paragraphSpacingBefore: CGFloat {
         set {
-            bs_set(paragraphSpacing: newValue, range: NSRange(location: 0, length: length))
+            bs_set(paragraphSpacingBefore: newValue, range: NSRange(location: 0, length: length))
         }
         get {
             return super.bs_paragraphSpacingBefore
@@ -1950,10 +1928,10 @@ extension NSMutableAttributedString {
                 if value.alignment == alignment {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.alignment == alignment {
@@ -1979,10 +1957,10 @@ extension NSMutableAttributedString {
                 if value.baseWritingDirection == baseWritingDirection {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.baseWritingDirection == baseWritingDirection {
@@ -2006,10 +1984,10 @@ extension NSMutableAttributedString {
                 if value.lineSpacing == lineSpacing {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.lineSpacing == lineSpacing {
@@ -2033,10 +2011,10 @@ extension NSMutableAttributedString {
                 if value.paragraphSpacing == paragraphSpacing {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.paragraphSpacing == paragraphSpacing {
@@ -2060,10 +2038,10 @@ extension NSMutableAttributedString {
                 if value.paragraphSpacingBefore == paragraphSpacingBefore {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.paragraphSpacingBefore == paragraphSpacingBefore {
@@ -2087,10 +2065,10 @@ extension NSMutableAttributedString {
                 if value.firstLineHeadIndent == firstLineHeadIndent {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.firstLineHeadIndent == firstLineHeadIndent {
@@ -2114,10 +2092,10 @@ extension NSMutableAttributedString {
                 if value.headIndent == headIndent {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.headIndent == headIndent {
@@ -2141,10 +2119,10 @@ extension NSMutableAttributedString {
                 if value.tailIndent == tailIndent {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.tailIndent == tailIndent {
@@ -2168,10 +2146,10 @@ extension NSMutableAttributedString {
                 if value.lineBreakMode == lineBreakMode {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.lineBreakMode == lineBreakMode {
@@ -2195,10 +2173,10 @@ extension NSMutableAttributedString {
                 if value.minimumLineHeight == minimumLineHeight {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.minimumLineHeight == minimumLineHeight {
@@ -2222,10 +2200,10 @@ extension NSMutableAttributedString {
                 if value.maximumLineHeight == maximumLineHeight {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.maximumLineHeight == maximumLineHeight {
@@ -2249,10 +2227,10 @@ extension NSMutableAttributedString {
                 if value.lineHeightMultiple == lineHeightMultiple {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.lineHeightMultiple == lineHeightMultiple {
@@ -2276,10 +2254,10 @@ extension NSMutableAttributedString {
                 if value.hyphenationFactor == hyphenationFactor {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.hyphenationFactor == hyphenationFactor {
@@ -2303,10 +2281,10 @@ extension NSMutableAttributedString {
                 if value.defaultTabInterval == defaultTabInterval {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.defaultTabInterval == defaultTabInterval {
@@ -2330,10 +2308,10 @@ extension NSMutableAttributedString {
                 if value.tabStops == tabStops {
                     return
                 }
-                if (value is NSMutableParagraphStyle) {
-                    style = value as? NSMutableParagraphStyle
+                if let mutable = value as? NSMutableParagraphStyle {
+                    style = mutable
                 } else {
-                    style = value as? NSMutableParagraphStyle
+                    style = value.mutableCopy() as? NSMutableParagraphStyle
                 }
             } else {
                 if NSParagraphStyle.default.tabStops == tabStops {
@@ -2537,7 +2515,7 @@ extension NSMutableAttributedString {
             return
         }
         replaceCharacters(in: NSRange(location: location, length: 0), with: s)
-        bs_removeDiscontinuousAttributes(in: NSRange(location: location, length: s.count))
+        bs_removeDiscontinuousAttributes(in: NSRange(location: location, length: s.utf16.count))
     }
     
     /**
@@ -2548,15 +2526,18 @@ extension NSMutableAttributedString {
      */
     @objc(bs_appendString:)
     public func bs_append(string: String?) {
-        guard let _ = string else {
+        guard let s = string else {
             return
         }
         let length = self.length
-        replaceCharacters(in: NSRange(location: length, length: 0), with: string!)
-        bs_removeDiscontinuousAttributes(in: NSRange(location: length, length: string!.count))
+        replaceCharacters(in: NSRange(location: length, length: 0), with: s)
+        bs_removeDiscontinuousAttributes(in: NSRange(location: length, length: s.utf16.count))
     }
     
-    static var clearColorToJoinedEmojiRegex: NSRegularExpression?
+    private static let clearColorToJoinedEmojiRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "((👨‍👩‍👧‍👦|👨‍👩‍👦‍👦|👨‍👩‍👧‍👧|👩‍👩‍👧‍👦|👩‍👩‍👦‍👦|👩‍👩‍👧‍👧|👨‍👨‍👧‍👦|👨‍👨‍👦‍👦|👨‍👨‍👧‍👧)+|(👨‍👩‍👧|👩‍👩‍👦|👩‍👩‍👧|👨‍👨‍👦|👨‍👨‍👧))",
+        options: []
+    )
     
     /**
      Set foreground color with [UIColor clearColor] in joined-emoji range.
@@ -2573,7 +2554,7 @@ extension NSMutableAttributedString {
      */
     @objc public func bs_setClearColorToJoinedEmoji() {
         let str = string
-        if str.length < 8 {
+        if str.utf16.count < 8 {
             return
         }
         // Most string do not contains the joined-emoji, test the joiner first.
@@ -2592,19 +2573,23 @@ extension NSMutableAttributedString {
             return
         }
         
-        if (NSMutableAttributedString.clearColorToJoinedEmojiRegex == nil) {
-            let regex = try? NSRegularExpression(pattern: "((👨‍👩‍👧‍👦|👨‍👩‍👦‍👦|👨‍👩‍👧‍👧|👩‍👩‍👧‍👦|👩‍👩‍👦‍👦|👩‍👩‍👧‍👧|👨‍👨‍👧‍👦|👨‍👨‍👦‍👦|👨‍👨‍👧‍👧)+|(👨‍👩‍👧|👩‍👩‍👦|👩‍👩‍👧|👨‍👨‍👦|👨‍👨‍👧))", options: [])
-            NSMutableAttributedString.clearColorToJoinedEmojiRegex = regex
-        }
         let regex = NSMutableAttributedString.clearColorToJoinedEmojiRegex
         
         let clear = UIColor.clear
-        regex?.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regex?.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             self.bs_set(color: clear, range: (result?.range)!)
         })
     }
     
-    static var allDiscontinuousAttributeKeys: [NSAttributedString.Key]?
+    private static let allDiscontinuousAttributeKeys: [NSAttributedString.Key] = [
+        NSAttributedString.Key(kCTSuperscriptAttributeName as String),
+        NSAttributedString.Key(kCTRunDelegateAttributeName as String),
+        NSAttributedString.Key(TextAttribute.textBackedStringAttributeName),
+        NSAttributedString.Key(TextAttribute.textBindingAttributeName),
+        NSAttributedString.Key(TextAttribute.textAttachmentAttributeName),
+        NSAttributedString.Key(kCTRubyAnnotationAttributeName as String),
+        NSAttributedString.Key.attachment
+    ]
     
     /**
      Returns all discontinuous attribute keys, such as RunDelegate/Attachment/Ruby.
@@ -2613,25 +2598,7 @@ extension NSMutableAttributedString {
      should not extend to other range when editing text.
      */
     @objc public class func bs_allDiscontinuousAttributeKeys() -> [NSAttributedString.Key] {
-        
-        if allDiscontinuousAttributeKeys == nil {
-            
-            var keys = [NSAttributedString.Key]()
-            
-            keys.append(NSAttributedString.Key(kCTSuperscriptAttributeName as String))
-            keys.append(NSAttributedString.Key(kCTRunDelegateAttributeName as String))
-            keys.append(NSAttributedString.Key(TextAttribute.textBackedStringAttributeName))
-            keys.append(NSAttributedString.Key(TextAttribute.textBindingAttributeName))
-            keys.append(NSAttributedString.Key(TextAttribute.textAttachmentAttributeName))
-            keys.append(NSAttributedString.Key(kCTRubyAnnotationAttributeName as String))
-            keys.append(NSAttributedString.Key.attachment)
-            
-            allDiscontinuousAttributeKeys = keys
-        }
-        
-        let keys = allDiscontinuousAttributeKeys!
-        
-        return keys
+        return allDiscontinuousAttributeKeys
     }
     
     /**

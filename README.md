@@ -1,11 +1,10 @@
 # BSText（The Swift Version of YYText）
 
 [![License MIT](https://img.shields.io/badge/license-MIT-green.svg?style=flat)](https://raw.githubusercontent.com/a1049145827/BSText/master/LICENSE)&nbsp;
-[![Carthage compatible](https://img.shields.io/badge/Carthage-compatible-4BC51D.svg?style=flat)](https://github.com/Carthage/Carthage)&nbsp;
+[![SPM compatible](https://img.shields.io/badge/SPM-compatible-4BC51D.svg?style=flat)](https://swift.org/package-manager/)&nbsp;
 [![CocoaPods](https://img.shields.io/cocoapods/v/BSText.svg?style=flat)](https://cocoapods.org/pods/BSText)&nbsp;
-[![CocoaPods](http://img.shields.io/cocoapods/p/BSText.svg?style=flat)](http://cocoadocs.org/docsets/BSText)&nbsp;
-[![Support](https://img.shields.io/badge/support-iOS%208%2B%20-blue.svg?style=flat)](https://www.apple.com/nl/ios/)&nbsp;
-[![Build Status](https://travis-ci.org/a1049145827/BSText.svg?branch=master)](https://travis-ci.org/a1049145827/BSText)
+[![Support](https://img.shields.io/badge/support-iOS%2013%2B-blue.svg?style=flat)](https://developer.apple.com/ios/)&nbsp;
+[![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange.svg?style=flat)](https://swift.org/)
 
 ![鼠奎特](https://github.com/a1049145827/Resources/raw/master/framework/BSText/squirrel.jpg)
 
@@ -516,23 +515,85 @@ See `Demo/BSTextDemo.xcodeproj` for more examples:
 <img src="https://raw.github.com/a1049145827/BSText/master/Demo/DemoSnapshot/text_vertical.gif" width="320">
 <img src="https://raw.github.com/a1049145827/BSText/master/Demo/DemoSnapshot/text_paste.gif" width="320">
 
+# Modern Swift API (`.bs` Namespace & `@BSTextBuilder` DSL)
+
+BSText provides a Kingfisher-style `.bs` namespace and single-buffer `@BSTextBuilder` DSL alongside the classic `bs_*` APIs:
+
+```swift
+let text = BSAttributedText {
+    BSTextAttachment.badge("VIP", fill: .systemBlue, cornerRadius: 4, textColor: .white)
+    " "
+    BSTextAttachment.symbol("sparkles", font: .systemFont(ofSize: 15), color: .systemOrange)
+    " Hello "
+    "@alice".bs
+        .color(.systemBlue)
+        .onTap(backgroundColor: UIColor.systemBlue.withAlphaComponent(0.12)) { ctx in
+            print("Tapped: \(ctx.substring)")
+        }
+}
+.font(.systemFont(ofSize: 15))
+.lineSpacing(6)
+.build()
+
+label.bs.setExpandable(.expandable(lines: 3, more: "More", less: "Less"), text: text)
+label.bs.applyParser(BSTextEntityParser(options: .social))
+```
+
+### SwiftUI (`BSTextSwiftUI`)
+
+```swift
+import BSTextSwiftUI
+
+BSLabelView {
+    "SwiftUI ".bs.font(.boldSystemFont(ofSize: 16))
+    BSTextAttachment.badge("FAST", fill: .systemGreen, cornerRadius: 4, textColor: .white)
+}
+.numberOfLines(3)
+.expandable(.expandable(lines: 3))
+```
+
+### Custom Image Loader (Kingfisher / SDWebImage / YYImage)
+
+BSText Core has **zero third-party dependencies** and uses ImageIO by default for static and animated images (GIF/APNG/WebP). Plug in any image library by conforming to `BSTextImageLoader`:
+
+```swift
+final class KingfisherBSTextLoader: BSTextImageLoader {
+    func decodeImage(data: Data, scale: CGFloat) -> BSTextLoadedImage? {
+        BSTextDefaultImageLoader.shared.decodeImage(data: data, scale: scale)
+    }
+    func loadImage(from url: URL, scale: CGFloat, completion: @escaping (Result<BSTextLoadedImage, Error>) -> Void) -> BSTextImageLoadCancellable? {
+        // Delegate to KingfisherManager.shared.retrieveImage(with: url) { ... }
+        return nil
+    }
+}
+
+BSTextImagePipeline.shared.loader = KingfisherBSTextLoader()
+```
+
 # Installation
+
+### Swift Package Manager
+
+Add `https://github.com/a1049145827/BSText.git` in Xcode or `Package.swift`, and select:
+- `BSText` — core rich-text engine (UIKit/CoreText, zero third-party dependencies)
+- `BSTextSwiftUI` — optional SwiftUI wrappers (`BSLabelView`, `BSTextViewWrapper`)
 
 ### CocoaPods
 
-1. Add `pod 'BSText'` to your Podfile.
-2. Run `pod install` or `pod update`.
-3. Import Module `import BSText`, use `@import BSText;` in OC project.
+```ruby
+platform :ios, '13.0'
+use_frameworks!
 
-### Carthage
-
-1. Add `github "a1049148527/BSText"` to your Cartfile.
-2. Run `carthage update --platform ios` and add the framework to your project.
-3. Import Module `import BSText`, use `@import BSText;` in OC project.
+target 'MyApp' do
+  pod 'BSText'            # Core only (zero external dependencies)
+  # pod 'BSText/SwiftUI'  # Optional SwiftUI wrappers
+  # pod 'BSText/YYImage'  # Optional YYImage animated-image adapter
+end
+```
 
 ### Manually
 
-1. Download all the files in the `BSText` subdirectory.
+1. Download all files in the `BSText` subdirectory (exclude `SwiftUI/` and `Adapters/` unless needed).
 2. Add the source files to your Xcode project.
 3. Link with required frameworks:
    - UIKit
@@ -540,21 +601,13 @@ See `Demo/BSTextDemo.xcodeproj` for more examples:
    - CoreText
    - QuartzCore
    - Accelerate
-   - MobileCoreServices
-4. Now you can use it.
+   - ImageIO
+   - UniformTypeIdentifiers (weak-linked for iOS 13)
+4. Import `BSText` (and `BSTextSwiftUI` if using SwiftUI wrappers).
 
-### Notice
+### Requirements
 
-You may add [YYImage](https://github.com/ibireme/YYImage) or [YYWebImage](https://github.com/ibireme/YYWebImage) to your project if you want to support animated image (GIF/APNG/WebP).
-
-# Documentation
-
-API documentation is same as YYText, you can see it on [CocoaDocs](http://cocoadocs.org/docsets/YYText/).<br/>
-You can also install documentation locally using [appledoc](https://github.com/tomaz/appledoc).
-
-# Requirements
-
-This library requires `iOS 8.0+` and `Xcode 10.0+`.
+`iOS 13.0+`, `Swift 5.9+`, `Xcode 15+`.
 
 # License
 
@@ -1090,57 +1143,42 @@ TextDebugOption.setSharedDebugOption(debugOption)
 
 # 安装
 
+### Swift Package Manager
+
+在 Xcode 或 `Package.swift` 中添加 `https://github.com/a1049145827/BSText.git`，按需选择：
+- `BSText`：核心富文本引擎（零第三方强依赖）
+- `BSTextSwiftUI`：可选 SwiftUI 封装（`BSLabelView`、`BSTextViewWrapper`）
+
 ### CocoaPods
 
-1. 在 Podfile 中添加 `pod 'BSText'`。
+```ruby
+platform :ios, '13.0'
+use_frameworks!
 
-   ```
-   source 'https://github.com/CocoaPods/Specs.git'
-   platform :ios, '8.0'
-   use_frameworks!
-   
-   target 'MyApp' do
-     # your other pod
-     # ...
-     pod 'BSText', '~> 1.0'
-   end
-   
-   ```
-
-2. 执行 `pod install` 或 `pod update`。
-
-3. 导入模块 `import BSText`，OC 项目中使用 `@import BSText;`。
-
-### Carthage
-
-1. 在 Cartfile 中添加 `github "a1049145827/BSText"`。
-2. 执行 `carthage update --platform ios` 并将生成的 framework 添加到你的工程。
-3. 导入模块 `import BSText`，OC 项目中使用 `@import BSText;`。
+target 'MyApp' do
+  pod 'BSText'            # 仅核心模块（零第三方强依赖）
+  # pod 'BSText/SwiftUI'  # 可选 SwiftUI 封装
+  # pod 'BSText/YYImage'  # 可选 YYImage 动图适配器
+end
+```
 
 ### 手动安装
 
-1. 下载 BSText 文件夹内的所有内容。
-2. 将 BSText 内的源文件添加(拖放)到你的工程。
-3. 链接以下 frameworks:
+1. 下载 `BSText` 文件夹内的源码（按需排除 `SwiftUI/` 和 `Adapters/`）。
+2. 将源文件添加到你的工程。
+3. 链接以下系统框架：
    - UIKit
    - CoreFoundation
    - CoreText
    - QuartzCore
    - Accelerate
-   - MobileCoreServices
-4. 导入模块 `import BSText`，OC 项目中使用 `@import BSText;`。
-
-### 注意
-
-你可以添加 [YYImage](https://github.com/ibireme/YYImage) 或 [YYWebImage](https://github.com/ibireme/YYWebImage) 到你的工程，以支持动画格式(GIF/APNG/WebP)的图片。
-
-# 文档
-
-本项目目前还没有生成在线文档，你可以在 [CocoaDocs](http://cocoadocs.org/docsets/YYText/) 查看 YYText 的在线 API 文档，也可以用 [appledoc](https://github.com/tomaz/appledoc) 本地生成文档。
+   - ImageIO
+   - UniformTypeIdentifiers（兼容 iOS 13 时设为 Optional）
+4. 导入模块 `import BSText`（使用 SwiftUI 封装时导入 `BSTextSwiftUI`）。
 
 # 系统要求
 
-该项目最低支持 `iOS 8.0` 和 `Xcode 10.0`。
+该项目最低支持 `iOS 13.0+`、`Swift 5.9+` 与 `Xcode 15+`。
 
 # 已知问题
 

@@ -55,7 +55,8 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
                 return
             }
             _text = newValue
-            let needAddAttributes = (innerText.length == 0 && (text?.length ?? 0) > 0)
+            _unscaledTextForDynamicType = nil
+            let needAddAttributes = (innerText.length == 0 && (text?.utf16.count ?? 0) > 0)
             innerText.replaceCharacters(in: NSRange(location: 0, length: innerText.length), with: text != nil ? text! : "")
             innerText.bs_removeDiscontinuousAttributes(in: NSRange(location: 0, length: innerText.length))
             if needAddAttributes {
@@ -277,6 +278,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             if _attributedText == newValue {
                 return
             }
+            _unscaledTextForDynamicType = nil
             if let n = newValue, n.length > 0 {
                 innerText = NSMutableAttributedString(attributedString: n)
                 switch lineBreakMode {
@@ -613,9 +615,10 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
      */
     @objc open var debugOption: TextDebugOption? {
         set {
-            let needDraw = _debugOption?.needDrawDebug
+            let oldNeedDraw = _debugOption?.needDrawDebug ?? false
             _debugOption = newValue?.copy() as? TextDebugOption
-            if _debugOption?.needDrawDebug != needDraw {
+            let newNeedDraw = _debugOption?.needDrawDebug ?? false
+            if oldNeedDraw || newNeedDraw {
                 _setLayoutNeedRedraw()
             }
         }
@@ -773,7 +776,8 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
      */
 
     private lazy var innerText = NSMutableAttributedString() ///< nonnull
-    private var innerLayout: TextLayout?
+    internal var innerLayout: TextLayout?
+    private var _unscaledTextForDynamicType: NSAttributedString?
     private lazy var innerContainer = TextContainer() ///< nonnull
     private lazy var attachmentViews = [UIView]()
     private lazy var attachmentLayers = [CALayer]()
@@ -782,7 +786,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     private var highlightLayout: TextLayout? ///< when _state.showingHighlight=YES, this layout should be displayed
     private var shrinkInnerLayout: TextLayout?
     private var shrinkHighlightLayout: TextLayout?
-    private var longPressTimer: Timer?
+    private nonisolated(unsafe) var longPressTimer: Timer?
     private var touchBeganPoint = CGPoint.zero
     
     private lazy var state = State()
@@ -832,14 +836,15 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         let layout: TextLayout? = innerLayout
         innerLayout = nil
         shrinkInnerLayout = nil
-        BSLabelGetReleaseQueue.async(execute: {
-            let text: NSAttributedString? = layout?.text // capture to block and release in background
+        BSLabelGetReleaseQueue.async {
+            guard let text = layout?.text else { return }
             if let c = layout?.attachments?.count, c != 0 {
-                DispatchQueue.main.async(execute: {
-                    let _ = text?.length // capture to block and release in main thread (maybe there's UIView/CALayer attachments).
-                })
+                let box = ReleaseBox(text)
+                DispatchQueue.main.async {
+                    _ = (box.value as? NSAttributedString)?.length
+                }
             }
-        })
+        }
     }
     
     private func _innerLayout() -> TextLayout? {
@@ -1156,7 +1161,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         _textAlignment = innerText.bs_alignment
         _lineBreakMode = innerText.bs_lineBreakMode
         let shadow: NSShadow? = innerText.bs_shadow
-        _shadowColor = shadow?.shadowColor as! UIColor?
+        _shadowColor = shadow?.shadowColor as? UIColor
         // TARGET_INTERFACE_BUILDER
         _shadowOffset = shadow?.shadowOffset ?? .zero
         
@@ -1176,15 +1181,36 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         _updateOuterLineBreakMode()
     }
     
+    private final class ReleaseBox: @unchecked Sendable {
+        let value: AnyObject
+        init(_ value: AnyObject) { self.value = value }
+    }
+    
     private func _clearContents() {
-        let image = layer.contents as! CGImage?
+        guard let image = layer.contents as AnyObject? else {
+            return
+        }
         layer.contents = nil
-        if image != nil {
-            BSLabelGetReleaseQueue.async(execute: {
-                let _ = image
-            })
+        let box = ReleaseBox(image)
+        BSLabelGetReleaseQueue.async {
+            _ = box.value
         }
     }
+    
+    /// When true, `BSLabel` scales fonts dynamically when the user's preferred content size category changes.
+    /// Defaults to `false` to preserve existing layouts.
+    @objc open var adjustsFontForContentSizeCategory: Bool = false {
+        didSet {
+            if adjustsFontForContentSizeCategory != oldValue {
+                _setLayoutNeedUpdate()
+                invalidateIntrinsicContentSize()
+            }
+        }
+    }
+    
+    /// Number of times a redraw-only update (e.g. Dark Mode trait change) was requested without invalidating layout.
+    internal var _layoutInvalidationCount: Int = 0
+    internal var _redrawRequestCount: Int = 0
     
     private func _initLabel() {
         (layer as? TextAsyncLayer)?.displaysAsynchronously = false
@@ -1197,6 +1223,55 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         innerContainer.maximumNumberOfRows = numberOfLines
         
         isAccessibilityElement = true
+        
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (label: BSLabel, _) in
+                // Dark Mode does not alter glyph metrics or line breaks: redraw only.
+                label._redrawRequestCount += 1
+                label._setLayoutNeedRedraw()
+            }
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (label: BSLabel, _) in
+                guard label.adjustsFontForContentSizeCategory else { return }
+                label._applyDynamicTypeScalingIfNeeded()
+                label._layoutInvalidationCount += 1
+                label._setLayoutNeedUpdate()
+                label.invalidateIntrinsicContentSize()
+            }
+        }
+    }
+    
+    internal func _applyDynamicTypeScalingIfNeeded() {
+        guard adjustsFontForContentSizeCategory else { return }
+        if _unscaledTextForDynamicType == nil, innerText.length > 0 {
+            _unscaledTextForDynamicType = innerText.copy() as? NSAttributedString
+        }
+        guard let source = _unscaledTextForDynamicType, source.length > 0 else { return }
+        let metrics = UIFontMetrics.default
+        let scaled = NSMutableAttributedString(attributedString: source)
+        let fullRange = NSRange(location: 0, length: scaled.length)
+        scaled.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
+            guard let font = value as? UIFont else { return }
+            let baseFont = UIFont(descriptor: font.fontDescriptor, size: font.pointSize)
+            let scaledFont = metrics.scaledFont(for: baseFont, compatibleWith: traitCollection)
+            scaled.addAttribute(.font, value: scaledFont, range: range)
+        }
+        innerText = scaled
+    }
+    
+    open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard #unavailable(iOS 17.0) else { return }
+        guard let previous = previousTraitCollection else { return }
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previous) {
+            _redrawRequestCount += 1
+            _setLayoutNeedRedraw()
+        }
+        if adjustsFontForContentSizeCategory && traitCollection.preferredContentSizeCategory != previous.preferredContentSizeCategory {
+            _applyDynamicTypeScalingIfNeeded()
+            _layoutInvalidationCount += 1
+            _setLayoutNeedUpdate()
+            invalidateIntrinsicContentSize()
+        }
     }
 
     // MARK: - Override
@@ -1217,12 +1292,27 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     /// Prepares the label for reuse in a cell.
     /// Call this method when the label is being reused in a table view or collection view cell.
     open func prepareForReuse() {
-        // Cancel any pending async display operations
-        (layer as? TextAsyncLayer)?.displaysAsynchronously = false
-        layer.setNeedsDisplay()
-        layer.contents = nil
+        // Cancel any pending async display operations without permanently disabling async display.
+        (layer as? TextAsyncLayer)?.cancelAsyncDisplay()
+        _clearContents()
+        for view in attachmentViews {
+            if view.superview == self {
+                view.removeFromSuperview()
+            }
+        }
+        for attachmentLayer in attachmentLayers {
+            if attachmentLayer.superlayer == self.layer {
+                attachmentLayer.removeFromSuperlayer()
+            }
+        }
+        attachmentViews.removeAll()
+        attachmentLayers.removeAll()
         innerLayout = nil
         shrinkInnerLayout = nil
+        highlightLayout = nil
+        state.layoutNeedUpdate = true
+        state.showingHighlight = false
+        layer.setNeedsDisplay()
     }
     
     override open class var layerClass: AnyClass {
@@ -1274,7 +1364,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     override open func sizeThatFits(_ size: CGSize) -> CGSize {
         var size = size
         if ignoreCommonProperties {
-            return innerLayout!.textBoundingSize
+            return innerLayout?.textBoundingSize ?? .zero
         }
         
         if !verticalForm && size.width <= 0 {
@@ -1314,8 +1404,51 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         return layout?.textBoundingSize ?? .zero
     }
     
-    func accessibilityLabel() -> String? {
-        return innerLayout?.text?.bs_plainText(for: innerLayout?.text?.bs_rangeOfAll ?? NSRange(location: 0, length: 0))
+    override open var accessibilityLabel: String? {
+        get {
+            if let explicit = super.accessibilityLabel, !explicit.isEmpty {
+                return explicit
+            }
+            if let layoutText = innerLayout?.text, layoutText.length > 0 {
+                return layoutText.bs_plainText(for: layoutText.bs_rangeOfAll)
+            }
+            if innerText.length > 0 {
+                return innerText.bs_plainText(for: innerText.bs_rangeOfAll)
+            }
+            return nil
+        }
+        set {
+            super.accessibilityLabel = newValue
+        }
+    }
+    
+    /// Exposes interactive `TextHighlight` ranges as VoiceOver custom actions.
+    override open var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get {
+            let sourceText = innerLayout?.text ?? innerText
+            guard sourceText.length > 0 else { return super.accessibilityCustomActions }
+            var actions = super.accessibilityCustomActions ?? []
+            let fullRange = NSRange(location: 0, length: sourceText.length)
+            sourceText.enumerateAttribute(.bsHighlight, in: fullRange, options: []) { [weak self] value, range, _ in
+                guard let highlight = value as? TextHighlight,
+                      let action = highlight.tapAction ?? self?.highlightTapAction else {
+                    return
+                }
+                let title = (sourceText.string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { return }
+                let custom = UIAccessibilityCustomAction(name: title) { [weak self] _ in
+                    guard let self = self else { return false }
+                    let rect = self.innerLayout?.rect(for: TextRange.range(with: range)) ?? self.bounds
+                    action(self, sourceText, range, rect)
+                    return true
+                }
+                actions.append(custom)
+            }
+            return actions.isEmpty ? nil : actions
+        }
+        set {
+            super.accessibilityCustomActions = newValue
+        }
     }
     
     // MARK: - NSCoding
@@ -1341,7 +1474,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     }
     
     // MARK: - NSSecureCoding
-    public static var supportsSecureCoding: Bool {
+    nonisolated public static var supportsSecureCoding: Bool {
         return true
     }
     
@@ -1472,6 +1605,15 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     
     // MARK: - TextAsyncLayerDelegate
     
+    private final class AsyncDisplayLayoutBox: @unchecked Sendable {
+        var layout: TextLayout?
+        var shrinkLayout: TextLayout?
+        var layoutUpdated = false
+        init(layout: TextLayout?) {
+            self.layout = layout
+        }
+    }
+    
     public func newAsyncDisplayTask() -> TextAsyncLayerDisplayTask? {
         
         // capture current context
@@ -1483,35 +1625,34 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         
         let layoutNeedUpdate_ = state.layoutNeedUpdate
         let fadeForAsync_: Bool = displaysAsynchronously && fadeOnAsynchronouslyDisplay
-        var layout_: TextLayout? = (state.showingHighlight && (highlightLayout != nil)) ? _highlightLayout() : _innerLayout()
-        var shrinkLayout_: TextLayout? = nil
-        var layoutUpdated_ = false
+        let initialLayout: TextLayout? = (state.showingHighlight && (highlightLayout != nil)) ? _highlightLayout() : _innerLayout()
+        let box = AsyncDisplayLayoutBox(layout: initialLayout)
         if layoutNeedUpdate_ {
-            text_ = text_.copy() as! NSAttributedString
-            container_ = container_?.copy() as! TextContainer?
+            text_ = (text_.copy() as? NSAttributedString) ?? text_
+            container_ = container_?.copy() as? TextContainer
         }
-        
-//        weak var weakSelf = self
         
         // create display task
         let task = TextAsyncLayerDisplayTask()
         
-        task.willDisplay = { layer in
+        task.willDisplay = { [weak self] layer in
             layer?.removeAnimation(forKey: "contents")
+            guard let self = self else { return }
             
             // If the attachment is not in new layout, or we don't know the new layout currently,
             // the attachment should be removed.
+            let currentLayout = box.layout
             for view: UIView in self.attachmentViews {
-                if layoutNeedUpdate_ || !(layout_?.attachmentContentsSet!.contains(view) ?? false) {
+                if layoutNeedUpdate_ || !(currentLayout?.attachmentContentsSet?.contains(view) ?? false) {
                     if view.superview == self {
                         view.removeFromSuperview()
                     }
                 }
             }
-            for layer: CALayer in self.attachmentLayers {
-                if layoutNeedUpdate_ || !(layout_?.attachmentContentsSet!.contains(layer) ?? false) {
-                    if layer.superlayer == self.layer {
-                        layer.removeFromSuperlayer()
+            for attachmentLayer: CALayer in self.attachmentLayers {
+                if layoutNeedUpdate_ || !(currentLayout?.attachmentContentsSet?.contains(attachmentLayer) ?? false) {
+                    if attachmentLayer.superlayer == self.layer {
+                        attachmentLayer.removeFromSuperlayer()
                     }
                 }
             }
@@ -1527,15 +1668,17 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
                 return
             }
             
-            var drawLayout: TextLayout? = layout_
+            var drawLayout: TextLayout? = box.layout
             if layoutNeedUpdate_ {
-                layout_ = TextLayout(container: container_, text: text_)
-                shrinkLayout_ = BSLabel._shrinkLayout(with: layout_)
+                let newLayout = TextLayout(container: container_, text: text_)
+                let newShrinkLayout = BSLabel._shrinkLayout(with: newLayout)
                 if isCancelled() {
                     return
                 }
-                layoutUpdated_ = true
-                drawLayout = (shrinkLayout_ != nil) ? shrinkLayout_ : layout_
+                box.layout = newLayout
+                box.shrinkLayout = newShrinkLayout
+                box.layoutUpdated = true
+                drawLayout = (newShrinkLayout != nil) ? newShrinkLayout : newLayout
             }
             
             let boundingSize: CGSize = drawLayout?.textBoundingSize ?? .zero
@@ -1557,21 +1700,21 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             drawLayout?.draw(in: context, size: size, point: point, view: nil, layer: nil, debug: debug_, cancel: isCancelled)
         }
         
-        task.didDisplay = { layer, finished in
-            var drawLayout = layout_
-            if layoutUpdated_ && (shrinkLayout_ != nil) {
-                drawLayout = shrinkLayout_
+        task.didDisplay = { [weak self] layer, finished in
+            var drawLayout = box.layout
+            if box.layoutUpdated && (box.shrinkLayout != nil) {
+                drawLayout = box.shrinkLayout
             }
             if !finished {
                 // If the display task is cancelled, we should clear the attachments.
                 for a: TextAttachment in drawLayout?.attachments ?? [] {
-                    if (a.content is UIView) {
-                        if (a.content as? UIView)?.superview === layer.delegate {
-                            (a.content as? UIView)?.removeFromSuperview()
+                    if let contentView = a.content as? UIView {
+                        if contentView.superview === layer.delegate {
+                            contentView.removeFromSuperview()
                         }
-                    } else if (a.content is CALayer) {
-                        if (a.content as? CALayer)?.superlayer == layer {
-                            (a.content as? CALayer)?.removeFromSuperlayer()
+                    } else if let contentLayer = a.content as? CALayer {
+                        if contentLayer.superlayer == layer {
+                            contentLayer.removeFromSuperlayer()
                         }
                     }
                 }
@@ -1579,12 +1722,12 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             }
             layer.removeAnimation(forKey: "contents")
             
-            guard let view = layer.delegate as? BSLabel else {
+            guard let view = self, layer.delegate === view else {
                 return
             }
-            if view.state.layoutNeedUpdate && layoutUpdated_ {
-                view.innerLayout = layout_
-                view.shrinkInnerLayout = shrinkLayout_
+            if view.state.layoutNeedUpdate && box.layoutUpdated {
+                view.innerLayout = box.layout
+                view.shrinkInnerLayout = box.shrinkLayout
                 view.state.layoutNeedUpdate = false
             }
             
@@ -1607,10 +1750,10 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             point = TextUtilities.TextCGPoint(pixelRound: point)
             drawLayout?.draw(in: nil, size: size, point: point, view: view, layer: layer, debug: nil, cancel: nil)
             for a in drawLayout?.attachments ?? [] {
-                if (a.content is UIView) {
-                    self.attachmentViews.append(a.content as! UIView)
-                } else if (a.content is CALayer) {
-                    self.attachmentLayers.append(a.content as! CALayer)
+                if let contentView = a.content as? UIView {
+                    view.attachmentViews.append(contentView)
+                } else if let contentLayer = a.content as? CALayer {
+                    view.attachmentLayers.append(contentLayer)
                 }
             }
             

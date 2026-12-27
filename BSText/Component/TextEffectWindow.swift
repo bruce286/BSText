@@ -17,40 +17,51 @@ import UIKit
 @objc public class TextEffectWindow: UIWindow {
     
     static var sharedWindowOne: TextEffectWindow? = nil
+    private static let sceneWindows = NSMapTable<UIWindowScene, TextEffectWindow>(keyOptions: .weakMemory, valueOptions: .strongMemory)
     
-    /// Returns the shared instance (returns nil in App Extension).
+    /// Returns the effect window bound to the specified window scene (multi-scene safe).
+    @available(iOS 13.0, *)
+    @objc(windowForScene:)
+    public class func window(for scene: UIWindowScene?) -> TextEffectWindow? {
+        guard !TextUtilities.isAppExtension else { return nil }
+        guard let scene = scene else { return shared }
+        if let existing = sceneWindows.object(forKey: scene) {
+            return existing
+        }
+        let one = TextEffectWindow(windowScene: scene)
+        configure(effectWindow: one, bounds: scene.coordinateSpace.bounds)
+        sceneWindows.setObject(one, forKey: scene)
+        return one
+    }
+    
+    private class func configure(effectWindow one: TextEffectWindow, bounds: CGRect) {
+        one.rootViewController = UIViewController()
+        var rect = bounds
+        if rect.isEmpty {
+            rect.size = TextUtilities.textScreenSize
+        }
+        one.frame = rect
+        one.isUserInteractionEnabled = false
+        one.windowLevel = UIWindow.Level(UIWindow.Level.statusBar.rawValue + 1)
+        one.isHidden = false
+        one.isOpaque = false
+        one.backgroundColor = UIColor.clear
+        one.layer.backgroundColor = UIColor.clear.cgColor
+    }
+    
+    /// Returns the shared instance bound to the active scene (returns nil in App Extension).
     @objc(sharedWindow)
     public class var shared: TextEffectWindow? {
-    
-        if sharedWindowOne == nil {
-            // iOS 9 compatible
-            let mode = RunLoop.current.currentMode
-            if mode?.rawValue.count == 27 && mode?.rawValue.hasPrefix("UI") ?? false && mode?.rawValue.hasSuffix("InitializationRunLoopMode") ?? false {
-                return nil
-            }
+        guard !TextUtilities.isAppExtension else { return nil }
+        if let activeScene = TextUtilities.keyWindowForScene?.windowScene {
+            return window(for: activeScene)
         }
-        
-        if let _ = sharedWindowOne {
-            return sharedWindowOne
+        if let existing = sharedWindowOne {
+            return existing
         }
-        
-        if !TextUtilities.isAppExtension {
-            let one = self.init()
-            one.rootViewController = UIViewController()
-            var rect = CGRect.zero
-            rect.size = TextUtilities.textScreenSize
-            one.frame = rect
-            one.isUserInteractionEnabled = false
-            one.windowLevel = UIWindow.Level(UIWindow.Level.statusBar.rawValue + 1)
-            one.isHidden = false
-            // for iOS9:
-            one.isOpaque = false
-            one.backgroundColor = UIColor.clear
-            one.layer.backgroundColor = UIColor.clear.cgColor
-            
-            sharedWindowOne = one
-        }
-        
+        let one = self.init()
+        configure(effectWindow: one, bounds: CGRect(origin: .zero, size: TextUtilities.textScreenSize))
+        sharedWindowOne = one
         return sharedWindowOne
     }
     
@@ -177,7 +188,7 @@ import UIKit
     
     // stop self from becoming the KeyWindow
     override public func becomeKey() {
-        TextUtilities.sharedApplication?.delegate?.window??.makeKey()
+        TextUtilities.keyWindowForScene?.makeKey()
     }
     
     override public var rootViewController: UIViewController? {
@@ -185,25 +196,6 @@ import UIKit
             super.rootViewController = newValue
         }
         get {
-            guard let ws = TextUtilities.sharedApplication?.windows else {
-                return nil
-            }
-            if #available(iOS 13, *) {
-                return super.rootViewController
-            }
-            for window in ws {
-                if self == window {
-                    continue
-                }
-                if window.isHidden {
-                    continue
-                }
-                
-                if let topViewController = window.rootViewController {
-                    return topViewController
-                }
-            }
-            
             return super.rootViewController
         }
     }
@@ -385,19 +377,17 @@ import UIKit
         return center;
     }
     
-    private static var placeholderRect = CGRect.zero
-    private static var placeholder: UIImage = {
-        
-        placeholderRect.origin = CGPoint.zero
+    private static func placeholderImage(for size: CGSize) -> UIImage {
+        let safeSize = CGSize(width: max(size.width, 1), height: max(size.height, 1))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 0
         format.opaque = false
-        let renderer = UIGraphicsImageRenderer(size: placeholderRect.size, format: format)
+        let renderer = UIGraphicsImageRenderer(size: safeSize, format: format)
         return renderer.image { rendererContext in
             UIColor(white: 1, alpha: 0.8).set()
-            rendererContext.cgContext.fill(placeholderRect)
+            rendererContext.cgContext.fill(CGRect(origin: .zero, size: safeSize))
         }
-    }()
+    }
     
     /**
      Capture screen snapshot and set it to magnifier.
@@ -423,12 +413,9 @@ import UIKit
         let trans: CGAffineTransform = TextUtilities.textCGAffineTransformGet(from: hostView, to: self)
         let rotation: CGFloat = TextUtilities.textCGAffineTransformGetRotation((trans))
         if mag.captureDisabled {
-            if mag.snapshot == nil || mag.snapshot!.size.width > 1 {
-                
-                TextEffectWindow.placeholderRect = mag.bounds
-                
+            if mag.snapshot == nil || (mag.snapshot?.size.width ?? 0) > 1 {
                 mag.captureFadeAnimation = true
-                mag.snapshot = TextEffectWindow.placeholder
+                mag.snapshot = TextEffectWindow.placeholderImage(for: mag.bounds.size)
                 mag.captureFadeAnimation = false
             }
             return rotation
@@ -474,7 +461,7 @@ import UIKit
             }
         }
         
-        if mag.snapshot!.size.width == 1 {
+        if mag.snapshot?.size.width == 1 {
             mag.captureFadeAnimation = true
         }
         mag.snapshot = image

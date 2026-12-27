@@ -7,33 +7,44 @@
 //
 
 import UIKit
+import os.lock
 
-fileprivate var k_queueCount: Int = 1
-fileprivate var k_counter: Int32 = 0
-fileprivate var k_AsyncLayerGetDisplayQueues: [DispatchQueue] = {
-    
-    var arr = [DispatchQueue]()
-    let maxQueueCount = 16
-    k_queueCount = ProcessInfo.processInfo.activeProcessorCount
-    k_queueCount = k_queueCount < 1 ? 1 : k_queueCount > maxQueueCount ? maxQueueCount : k_queueCount
-    for _ in 0..<k_queueCount {
-        arr.append(DispatchQueue(label: "com.BlueSky.text.render", qos: .userInitiated))
+private final class RenderQueueSelector: @unchecked Sendable {
+    private var lock = os_unfair_lock_s()
+    private var counter: UInt32 = 0
+    private let queues: [DispatchQueue]
+
+    init() {
+        let count = min(max(ProcessInfo.processInfo.activeProcessorCount, 1), 4)
+        var arr = [DispatchQueue]()
+        arr.reserveCapacity(count)
+        for index in 0..<count {
+            arr.append(DispatchQueue(label: "com.BlueSky.text.render.\(index)", qos: .userInitiated))
+        }
+        self.queues = arr
     }
-    
-    return arr
-}()
+
+    func next() -> DispatchQueue {
+        os_unfair_lock_lock(&lock)
+        let current = counter
+        counter = counter &+ 1
+        os_unfair_lock_unlock(&lock)
+        return queues[Int(current % UInt32(queues.count))]
+    }
+}
+
+private let k_renderQueueSelector = RenderQueueSelector()
 
 /// Global display queue, used for content rendering.
 fileprivate func TextAsyncLayerGetDisplayQueue() -> DispatchQueue {
-    
-    let cur = Int(OSAtomicIncrement32(&k_counter))
-    return k_AsyncLayerGetDisplayQueues[cur % k_queueCount]
+    return k_renderQueueSelector.next()
 }
 
 /**
  The TextAsyncLayer's delegate protocol. The delegate of the TextAsyncLayer (typically a UIView)
  must implements the method in this protocol.
  */
+@MainActor
 @objc public protocol TextAsyncLayerDelegate: NSObjectProtocol {
     
     /// This method is called to return a new display task when the layer's contents need update.
@@ -51,7 +62,15 @@ public class TextAsyncLayer: CALayer {
     /// Whether the render code is executed in background. Default is YES.
     @objc public var displaysAsynchronously = false
     
-    private var sentinel = TextSentinel()
+    /// Whether the backing renderer may use extended color range (P3 / 16bpc). Default is false to save memory.
+    @objc public var prefersExtendedRange = false
+    
+    private let sentinel = TextSentinel()
+    
+    /// Cancels any in-flight asynchronous display task without disabling asynchronous display.
+    @objc public func cancelAsyncDisplay() {
+        _cancelAsyncDisplay()
+    }
     
     // MARK: - Override
     override public class func defaultValue(forKey key: String) -> Any? {
@@ -99,122 +118,129 @@ public class TextAsyncLayer: CALayer {
     }
     
     private func _displayAsync(_ async: Bool) -> Void {
-        
-        weak var tmpdelegate = self.delegate as? TextAsyncLayerDelegate
-        let task: TextAsyncLayerDisplayTask? = tmpdelegate?.newAsyncDisplayTask()
+        let task: TextAsyncLayerDisplayTask?
+        if Thread.isMainThread {
+            let layerBox = UncheckedLayerBox(self)
+            task = MainActor.assumeIsolated {
+                (layerBox.layer?.delegate as? TextAsyncLayerDelegate)?.newAsyncDisplayTask()
+            }
+        } else {
+            task = nil
+        }
         if task?.display == nil {
-            if task?.willDisplay != nil {
-                task?.willDisplay!(self)
-            }
+            task?.willDisplay?(self)
             contents = nil
-            if task?.didDisplay != nil {
-                task?.didDisplay!(self, true)
-            }
+            task?.didDisplay?(self, true)
             return
         }
         
         if async {
-            if task?.willDisplay != nil {
-                task?.willDisplay!(self)
-            }
+            task?.willDisplay?(self)
             let tmpsentinel = self.sentinel
             let value = tmpsentinel.value
-            let isCancelled: (() -> Bool) = {
+            let isCancelled: @Sendable () -> Bool = {
                 return value != tmpsentinel.value
             }
             let size: CGSize = bounds.size
             let tmpopaque: Bool = self.isOpaque
             let scale: CGFloat = contentsScale
+            let tmpPrefersExtendedRange: Bool = self.prefersExtendedRange
             let tmpbackgroundColor = (tmpopaque && self.backgroundColor != nil) ? self.backgroundColor! : nil
             if size.width < 1 || size.height < 1 {
                 _ = self.contents
                 self.contents = nil
-                
-                if ((task?.didDisplay) != nil) {
-                    task?.didDisplay!(self, true)
-                }
-                
+                task?.didDisplay?(self, true)
                 return
             }
             
-            TextAsyncLayerGetDisplayQueue().async(execute: {
+            let selfBox = UncheckedLayerBox(self)
+            let colorBox = UncheckedColorBox(tmpbackgroundColor)
+            let taskBox = task
+            TextAsyncLayerGetDisplayQueue().async {
                 if isCancelled() {
+                    DispatchQueue.main.async {
+                        guard let layer = selfBox.layer else { return }
+                        taskBox?.didDisplay?(layer, false)
+                    }
                     return
                 }
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = scale
                 format.opaque = tmpopaque
+                format.preferredRange = tmpPrefersExtendedRange ? .automatic : .standard
                 let renderer = UIGraphicsImageRenderer(size: size, format: format)
                 let image = renderer.image { rendererContext in
                     let context = rendererContext.cgContext
                     if tmpopaque {
+                        let fillRect = CGRect(origin: .zero, size: size)
                         context.saveGState()
-                        if tmpbackgroundColor == nil || tmpbackgroundColor!.alpha < 1 {
+                        if colorBox.color == nil || colorBox.color!.alpha < 1 {
                             context.setFillColor(UIColor.white.cgColor)
-                            context.addRect(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+                            context.addRect(fillRect)
                             context.fillPath()
                         }
-                        if let tmpbackgroundColor = tmpbackgroundColor {
-                            context.setFillColor(tmpbackgroundColor)
-                            context.addRect(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+                        if let bgColor = colorBox.color {
+                            context.setFillColor(bgColor)
+                            context.addRect(fillRect)
                             context.fillPath()
                         }
                         context.restoreGState()
                     }
-                    task?.display!(context, size, isCancelled)
+                    taskBox?.display?(context, size, isCancelled)
                 }
+                let renderedCGImage = image.cgImage
                 if isCancelled() {
-                    DispatchQueue.main.async(execute: { [weak self] in
-                        guard let self = self else { return }
-                        if ((task?.didDisplay) != nil) {
-                            task?.didDisplay!(self, false)
-                        }
-                    })
+                    DispatchQueue.main.async {
+                        guard let layer = selfBox.layer else { return }
+                        taskBox?.didDisplay?(layer, false)
+                    }
                     return
                 }
-                DispatchQueue.main.async(execute: { [weak self] in
-                    guard let self = self else { return }
+                let cgImageBox = UncheckedImageBox(renderedCGImage)
+                DispatchQueue.main.async {
+                    guard let layer = selfBox.layer else { return }
                     if isCancelled() {
-                        if ((task?.didDisplay) != nil) {
-                            task?.didDisplay!(self, false)
-                        }
+                        taskBox?.didDisplay?(layer, false)
                     } else {
-                        self.contents = image.cgImage
-                        if ((task?.didDisplay) != nil) {
-                            task?.didDisplay!(self, true)
-                        }
+                        layer.contents = cgImageBox.image
+                        taskBox?.didDisplay?(layer, true)
                     }
-                })
-            })
+                }
+            }
         } else {
             sentinel.increase()
             if task?.willDisplay != nil {
                 task?.willDisplay!(self)
             }
+            let size: CGSize = bounds.size
+            if size.width < 1 || size.height < 1 {
+                self.contents = nil
+                task?.didDisplay?(self, true)
+                return
+            }
             let format = UIGraphicsImageRendererFormat()
             format.scale = contentsScale
             format.opaque = self.isOpaque
-            let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
+            format.preferredRange = self.prefersExtendedRange ? .automatic : .standard
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
             let image = renderer.image { rendererContext in
                 let context = rendererContext.cgContext
                 if self.isOpaque {
-                    var size: CGSize = bounds.size
-                    size.width *= contentsScale
-                    size.height *= contentsScale
+                    let fillRect = CGRect(origin: .zero, size: size)
                     context.saveGState()
                     if self.backgroundColor == nil || self.backgroundColor!.alpha < 1 {
                         context.setFillColor(UIColor.white.cgColor)
-                        context.addRect(CGRect(x: 0, y: 0, width: size.width, height: size.height))
+                        context.addRect(fillRect)
                         context.fillPath()
                     }
                     if let backgroundColor = self.backgroundColor {
                         context.setFillColor(backgroundColor)
-                        context.addRect(CGRect(x: 0, y: 0, width: size.width, height: size.height))
+                        context.addRect(fillRect)
                         context.fillPath()
                     }
                     context.restoreGState()
                 }
-                task?.display!(context, bounds.size, {
+                task?.display!(context, size, {
                     return false
                 })
             }
@@ -230,10 +256,25 @@ public class TextAsyncLayer: CALayer {
     }
 }
 
+private final class UncheckedLayerBox: @unchecked Sendable {
+    weak var layer: TextAsyncLayer?
+    init(_ layer: TextAsyncLayer) { self.layer = layer }
+}
+
+private final class UncheckedColorBox: @unchecked Sendable {
+    let color: CGColor?
+    init(_ color: CGColor?) { self.color = color }
+}
+
+private final class UncheckedImageBox: @unchecked Sendable {
+    let image: CGImage?
+    init(_ image: CGImage?) { self.image = image }
+}
+
 /**
  A display task used by TextAsyncLayer to render the contents in background queue.
  */
-public class TextAsyncLayerDisplayTask: NSObject {
+public class TextAsyncLayerDisplayTask: NSObject, @unchecked Sendable {
     
     /**
      This block will be called before the asynchronous drawing begins.
@@ -267,14 +308,26 @@ public class TextAsyncLayerDisplayTask: NSObject {
     @objc public var didDisplay: ((_ layer: CALayer, _ finished: Bool) -> Void)?
 }
 
-/// a thread safe incrementing counter.
-fileprivate struct TextSentinel {
-    /// Returns the current value of the counter.
-    private(set) var value: Int32 = 0
+/// A thread-safe incrementing counter with reference semantics so async cancellation observes updates.
+internal final class TextSentinel: @unchecked Sendable {
+    private var lock = os_unfair_lock_s()
+    private var _value: Int32 = 0
     
-    /// Increase the value atomically. @return The new value.
-    @discardableResult mutating func increase() -> Int32 {
-        
-        return OSAtomicIncrement32(&value)
+    /// Returns the current value of the counter.
+    internal var value: Int32 {
+        os_unfair_lock_lock(&lock)
+        let v = _value
+        os_unfair_lock_unlock(&lock)
+        return v
+    }
+    
+    /// Increase the value atomically and return the new value.
+    @discardableResult
+    internal func increase() -> Int32 {
+        os_unfair_lock_lock(&lock)
+        _value = _value &+ 1
+        let v = _value
+        os_unfair_lock_unlock(&lock)
+        return v
     }
 }

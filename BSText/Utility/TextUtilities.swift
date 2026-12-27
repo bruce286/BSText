@@ -8,6 +8,7 @@
 
 import UIKit
 import Accelerate
+import os.lock
 
 public class TextUtilities: NSObject {
     
@@ -25,11 +26,12 @@ public class TextUtilities: NSObject {
         return false
     }()
     
+    @MainActor
     @objc public static var sharedApplication: UIApplication? {
-        
         return TextUtilities.isAppExtension ? nil : UIApplication.shared
     }
 
+    @MainActor
     @objc public static var keyWindowForScene: UIWindow? {
         guard let app = TextUtilities.sharedApplication else {
             return nil
@@ -53,6 +55,7 @@ public class TextUtilities: NSObject {
         return nil
     }
 
+    @MainActor
     @objc public static var windowsForScenes: [UIWindow] {
         guard let app = TextUtilities.sharedApplication else {
             return []
@@ -129,7 +132,7 @@ public class TextUtilities: NSObject {
             let c2 = s.character(at: s.length - 1)
             if TextUtilities.textIsLinebreakChar((c2)) {
                 let c1 = s.character(at: s.length - 2)
-                if String(c1) == "\r" && String(c2) == "\n" {
+                if c1 == 0x0D && c2 == 0x0A {
                     return 2
                 } else {
                     return 1
@@ -231,7 +234,7 @@ public class TextUtilities: NSObject {
      Get the character set which should rotate in vertical form.
      @return The shared character set.
      */
-    @objc public static let textVerticalFormRotateCharacterSet: NSMutableCharacterSet = {
+    @objc nonisolated(unsafe) public static let textVerticalFormRotateCharacterSet: NSMutableCharacterSet = {
         
         let tmpSet = NSMutableCharacterSet()
         tmpSet.addCharacters(in: NSRange(location: 0x1100, length: 256)) // Hangul Jamo
@@ -355,7 +358,7 @@ public class TextUtilities: NSObject {
      Get the character set which should rotate and move in vertical form.
      @return The shared character set.
      */
-    @objc public static let textVerticalFormRotateAndMoveCharacterSet: NSCharacterSet = {
+    @objc nonisolated(unsafe) public static let textVerticalFormRotateAndMoveCharacterSet: NSCharacterSet = {
         
         return NSCharacterSet(charactersIn: "，。、．")
     }()
@@ -486,6 +489,7 @@ public class TextUtilities: NSObject {
     }
     
     /// Get the transform which can converts a point from the coordinate system of a given view to another.
+    @MainActor
     @objc(textCGAffineTransformGetFromView:to:)
     public static func textCGAffineTransformGet(from: UIView?, to: UIView?) -> CGAffineTransform {
         guard let _ = from, let _ = to else {
@@ -516,7 +520,7 @@ public class TextUtilities: NSObject {
         return UIEdgeInsets(top: -insets.top, left: -insets.left, bottom: -insets.bottom, right: -insets.right)
     }
     
-    static var textCAGravityToUIViewContentModeDic = [CALayerContentsGravity.center: UIView.ContentMode.center.rawValue,
+    static let textCAGravityToUIViewContentModeDic = [CALayerContentsGravity.center: UIView.ContentMode.center.rawValue,
                                                       CALayerContentsGravity.top: UIView.ContentMode.top.rawValue,
                                                       CALayerContentsGravity.bottom: UIView.ContentMode.bottom.rawValue,
                                                       CALayerContentsGravity.left: UIView.ContentMode.left.rawValue,
@@ -651,16 +655,52 @@ public class TextUtilities: NSObject {
         return tmprect
     }
     
-    /// Get main screen's scale.
-    @objc public static var textScreenScale: CGFloat {
-        let scale = UITraitCollection.current.displayScale
-        if scale > 0 {
-            return scale
+    private final class ScreenScaleStore: @unchecked Sendable {
+        static let shared = ScreenScaleStore()
+        private var lock = os_unfair_lock_s()
+        private var scale: CGFloat = 0
+
+        func get() -> CGFloat {
+            os_unfair_lock_lock(&lock)
+            let current = scale
+            os_unfair_lock_unlock(&lock)
+            return current
         }
-        return TextUtilities.keyWindowForScene?.screen.scale ?? 1
+
+        func set(_ newScale: CGFloat) {
+            guard newScale > 0 else { return }
+            os_unfair_lock_lock(&lock)
+            scale = newScale
+            os_unfair_lock_unlock(&lock)
+        }
+    }
+
+    /// Updates the cached display scale on the main thread for safe background reads.
+    @objc public static func updateCachedScreenScale(_ scale: CGFloat) {
+        ScreenScaleStore.shared.set(scale)
+    }
+
+    /// Get main screen's scale (safe to call from background rendering queues).
+    @objc public static var textScreenScale: CGFloat {
+        if Thread.isMainThread {
+            let mainScale = MainActor.assumeIsolated { () -> CGFloat in
+                let traitScale = UITraitCollection.current.displayScale
+                if traitScale > 0 {
+                    return traitScale
+                }
+                return TextUtilities.keyWindowForScene?.screen.scale ?? 0
+            }
+            if mainScale > 0 {
+                ScreenScaleStore.shared.set(mainScale)
+                return mainScale
+            }
+        }
+        let cached = ScreenScaleStore.shared.get()
+        return cached > 0 ? cached : 1
     }
     
     /// Get main screen's size. Height is always larger than width.
+    @MainActor
     @objc public static var textScreenSize: CGSize {
         let screenSize = TextUtilities.keyWindowForScene?.windowScene?.screen.bounds.size ?? CGSize(width: 375, height: 812)
         return CGSize(width: min(screenSize.height, screenSize.width), height: max(screenSize.height, screenSize.width))

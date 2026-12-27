@@ -13,6 +13,7 @@ import UIKit
  A debug target can be add to the global container to receive the shared debug
  option changed notification.
  */
+@MainActor
 @objc public protocol TextDebugTarget: NSObjectProtocol {
     /**
      When the shared debug option changed, this method would be called on main thread.
@@ -24,26 +25,28 @@ import UIKit
     var debugOption: TextDebugOption? { get set }
 }
 
+private final class DebugOptionStore: @unchecked Sendable {
+    static let shared = DebugOptionStore()
+    let lock = DispatchSemaphore(value: 1)
+    let targets = NSPointerArray.weakObjects()
+    var sharedOption: TextDebugOption = TextDebugOption()
+}
 
-fileprivate var sharedDebugLock = DispatchSemaphore(value: 1)
-
-/// A List Of TextDebugOption (Unsafe Unretain)
-fileprivate var sharedDebugTargets = NSPointerArray()
-
-@objc public class TextDebugOption: NSObject, NSCopying {
-    
-    private static let _shared = TextDebugOption()
-    private static var sharedOption: TextDebugOption?
+@objc public class TextDebugOption: NSObject, NSCopying, @unchecked Sendable {
     
     @objc public static var shared: TextDebugOption {
         get {
-            if let s = sharedOption {
-                return s
-            }
-            return _shared
+            let store = DebugOptionStore.shared
+            store.lock.wait()
+            let option = store.sharedOption
+            store.lock.signal()
+            return option
         }
         set {
-            sharedOption = newValue
+            let store = DebugOptionStore.shared
+            store.lock.wait()
+            store.sharedOption = newValue
+            store.lock.signal()
         }
     }
     
@@ -137,10 +140,10 @@ fileprivate var sharedDebugTargets = NSPointerArray()
      */
     @objc(addDebugTarget:)
     public class func add(_ target: TextDebugTarget?) {
-        
-        sharedDebugLock.wait()
-        sharedDebugTargets.addObject(target)
-        sharedDebugLock.signal()
+        let store = DebugOptionStore.shared
+        store.lock.wait()
+        store.targets.addObject(target)
+        store.lock.signal()
     }
     
     /**
@@ -150,17 +153,16 @@ fileprivate var sharedDebugTargets = NSPointerArray()
      */
     @objc(removeDebugTarget:)
     public class func remove(_ target: TextDebugTarget?) {
-        
-        sharedDebugLock.wait()
-        // Find and remove the target from the array
-        for i in (0..<sharedDebugTargets.count).reversed() {
-            if let obj = sharedDebugTargets.object(at: i) as? TextDebugTarget,
+        let store = DebugOptionStore.shared
+        store.lock.wait()
+        for i in (0..<store.targets.count).reversed() {
+            if let obj = store.targets.object(at: i) as? TextDebugTarget,
                obj === target {
-                sharedDebugTargets.removePointer(at: i)
+                store.targets.removePointer(at: i)
                 break
             }
         }
-        sharedDebugLock.signal()
+        store.lock.signal()
     }
     
     /**
@@ -169,12 +171,7 @@ fileprivate var sharedDebugTargets = NSPointerArray()
      @return The shared debug option, default is nil.
      */
     @objc public class func sharedDebugOption() -> TextDebugOption? {
-        
-        sharedDebugLock.wait()
-        let op = TextDebugOption.shared
-        sharedDebugLock.signal()
-        
-        return op
+        return shared
     }
     
     /**
@@ -186,15 +183,20 @@ fileprivate var sharedDebugTargets = NSPointerArray()
      
      @param option  A new debug option (nil is valid).
      */
+    @MainActor
     @objc public class func setSharedDebugOption(_ option: TextDebugOption) {
         assert(Thread.isMainThread, "This method must be called on the main thread")
         
-        sharedDebugLock.wait()
-        TextDebugOption.shared = option
-        for target in sharedDebugTargets.allObjects {
-            (target as? TextDebugTarget)?.debugOption = TextDebugOption.shared
+        let store = DebugOptionStore.shared
+        store.lock.wait()
+        store.sharedOption = option
+        store.targets.compact()
+        let liveTargets = store.targets.allObjects.compactMap { $0 as? TextDebugTarget }
+        store.lock.signal()
+        
+        for target in liveTargets {
+            target.debugOption = option
         }
-        sharedDebugLock.signal()
     }
 }
 

@@ -26,9 +26,10 @@ public class TextContainerView: UIView {
     /// Debug option for layout debug. Set this property will let the view redraw it's contents.
     @objc public var debugOption: TextDebugOption? {
         set {
-            let needDraw = _debugOption?.needDrawDebug ?? false
-            _debugOption = newValue?.copy() as! TextDebugOption?
-            if _debugOption?.needDrawDebug ?? false != needDraw {
+            let oldNeedDraw = _debugOption?.needDrawDebug ?? false
+            _debugOption = newValue?.copy() as? TextDebugOption
+            let newNeedDraw = _debugOption?.needDrawDebug ?? false
+            if oldNeedDraw || newNeedDraw {
                 setNeedsDisplay()
             }
         }
@@ -114,7 +115,7 @@ public class TextContainerView: UIView {
                 }
             }
             for layer in attachmentLayers {
-                if layer.superlayer == layer {
+                if layer.superlayer == self.layer {
                     layer.removeFromSuperlayer()
                 }
             }
@@ -190,7 +191,9 @@ public class TextContainerView: UIView {
         return hostView?.canPerformAction(action, withSender: sender) ?? false
     }
 
-    override public func forwardingTarget(for aSelector: Selector!) -> Any? {
-        return hostView
+    nonisolated override public func forwardingTarget(for aSelector: Selector!) -> Any? {
+        return MainActor.assumeIsolated {
+            hostView
+        }
     }
 }

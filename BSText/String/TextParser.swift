@@ -8,6 +8,11 @@
 
 import UIKit
 
+private final class UncheckedMutableAttributedStringBox: @unchecked Sendable {
+    let value: NSMutableAttributedString?
+    init(_ value: NSMutableAttributedString?) { self.value = value }
+}
+
 /**
  The TextParser protocol declares the required method for BSTextView and BSLabel
  to modify the text during editing.
@@ -193,40 +198,52 @@ public class TextSimpleMarkdownParser: NSObject, TextParser {
         guard let s = str else {
             return 0
         }
+        let nsStr = s as NSString
+        guard range.location != NSNotFound, range.location >= 0, range.location + range.length <= nsStr.length else {
+            return 0
+        }
         for i in 0..<range.length {
-            let c = String(s[(s.index(s.startIndex, offsetBy: i + range.location))])
-            if c != " " && c != "\t" && c != "\n" {
+            let c = nsStr.character(at: range.location + i)
+            if c != 0x20 && c != 0x09 && c != 0x0A { // ' ', '\t', '\n'
                 return i
             }
         }
-        return s.length
+        return range.length
     }
     
     private func lenghOfEndWhite(in str: String?, with range: NSRange) -> Int {
         guard let s = str else {
             return 0
         }
+        let nsStr = s as NSString
+        guard range.location != NSNotFound, range.location >= 0, range.location + range.length <= nsStr.length else {
+            return 0
+        }
         var i = range.length - 1
         while i >= 0 {
-            let c = String(s[(s.index(s.startIndex, offsetBy: i + range.location))])
-            if c != " " && c != "\t" && c != "\n" {
-                return (range.length - i)
+            let c = nsStr.character(at: range.location + i)
+            if c != 0x20 && c != 0x09 && c != 0x0A {
+                return range.length - 1 - i
             }
             i -= 1
         }
-        return s.length
+        return range.length
     }
     
     private func lenghOfBeginChar(_ c: Character, in str: String?, with range: NSRange) -> Int {
-        guard let s = str, s != "" else {
+        guard let s = str, !s.isEmpty, let target = c.utf16.first else {
+            return 0
+        }
+        let nsStr = s as NSString
+        guard range.location != NSNotFound, range.location >= 0, range.location + range.length <= nsStr.length else {
             return 0
         }
         for i in 0..<range.length {
-            if s[(s.index(s.startIndex, offsetBy: i + range.location))] != c {
+            if nsStr.character(at: range.location + i) != target {
                 return i
             }
         }
-        return s.length
+        return range.length
     }
     
     @objc public func parseText(_ text: NSMutableAttributedString?, selectedRange range: NSRangePointer?) -> Bool {
@@ -242,7 +259,7 @@ public class TextSimpleMarkdownParser: NSObject, TextParser {
         regexEscape.replaceMatches(in: escapedString, options: [], range: NSRange(location: 0, length: escapedString.length), withTemplate: "@@")
         let str = escapedString as String
         
-        regexHeader.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexHeader.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r: NSRange = result!.range
             let whiteLen = self.lenghOfBeginWhite(in: str, with: r)
             var sharpLen = self.lenghOfBeginChar("#"["#".startIndex], in: str, with: NSRange(location: r.location + whiteLen, length: r.length - whiteLen))
@@ -254,7 +271,7 @@ public class TextSimpleMarkdownParser: NSObject, TextParser {
             text?.bs_set(font: self.headerFonts[sharpLen - 1], range: r)
         })
         
-        regexH1.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexH1.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             var linebreak: NSRange? = nil
             if let tmpRange = str.range(of: "\n", options: [], range: Range(r, in: str)!, locale: nil) {
@@ -268,7 +285,7 @@ public class TextSimpleMarkdownParser: NSObject, TextParser {
             }
         })
         
-        regexH2.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexH2.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             var linebreak: NSRange? = nil
             if let tmpRange = str.range(of: "\n", options: [], range: Range(r, in: str)!, locale: nil) {
@@ -282,46 +299,46 @@ public class TextSimpleMarkdownParser: NSObject, TextParser {
             }
         })
         
-        regexBreakline.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexBreakline.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             text?.bs_set(color: self.controlTextColor, range: (result?.range)!)
         })
         
-        regexEmphasis.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexEmphasis.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: r.location, length: 1))
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: (r.location + r.length) - 1, length: 1))
             text?.bs_set(font: self.italicFont, range: NSRange(location: r.location + 1, length: r.length - 2))
         })
         
-        regexStrong.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexStrong.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: r.location, length: 2))
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: (r.location + r.length) - 2, length: 2))
             text?.bs_set(font: self.boldFont, range: NSRange(location: r.location + 2, length: r.length - 4))
         })
         
-        regexStrongEmphasis.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexStrongEmphasis.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: r.location, length: 3))
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: (r.location + r.length) - 3, length: 3))
             text?.bs_set(font: self.boldItalicFont, range: NSRange(location: r.location + 3, length: r.length - 6))
         })
 
-        regexUnderline.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexUnderline.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: r.location, length: 2))
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: (r.location + r.length) - 2, length: 2))
             text?.bs_set(textUnderline: TextDecoration.decoration(with: TextLineStyle.single, width: 1, color: nil), range: NSRange(location: r.location + 2, length: r.length - 4))
         })
         
-        regexStrikethrough.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexStrikethrough.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: r.location, length: 2))
             text?.bs_set(color: self.controlTextColor, range: NSRange(location: (r.location + r.length) - 2, length: 2))
             text?.bs_set(textStrikethrough: TextDecoration.decoration(with: TextLineStyle.single, width: 1, color: nil), range: NSRange(location: r.location + 2, length: r.length - 4))
         })
         
-        regexInlineCode.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexInlineCode.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             let len: Int = self.lenghOfBeginChar("`", in: str, with: r)
             
@@ -332,27 +349,27 @@ public class TextSimpleMarkdownParser: NSObject, TextParser {
             text?.bs_set(textBorder: (self.border.copy() as? TextBorder), range: r)
         })
 
-        regexLink.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexLink.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             text?.bs_set(color: self.linkTextColor, range: r)
         })
         
-        regexLinkRefer.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexLinkRefer.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             text?.bs_set(color: self.controlTextColor, range: r)
         })
         
-        regexList.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexList.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             text?.bs_set(color: self.controlTextColor, range: r)
         })
 
-        regexBlockQuote.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexBlockQuote.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             text?.bs_set(color: self.controlTextColor, range: r)
         })
         
-        regexCodeBlock.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.length), using: { result, flags, stop in
+        regexCodeBlock.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
             let r = result!.range
             let firstLineRange = self.regexNotEmptyLine.rangeOfFirstMatch(in: str, options: [], range: r)
             
@@ -410,32 +427,10 @@ public class TextSimpleEmoticonParser: NSObject, TextParser {
             lock.wait()
             self.mapper = newValue
             
-            if let tmpMapper = newValue, tmpMapper.count > 0 {
-                var pattern = "("
-                let allKeys = tmpMapper.keys
-                let charset = CharacterSet(charactersIn: "$^?+*.,#|{}[]()\\")
-                var i = 0, max = allKeys.count
-                while i < max {
-                    var one = allKeys[allKeys.index(allKeys.startIndex, offsetBy: i)]
-                    // escape regex characters
-                    var ci = 0, cmax = one.count
-                    while ci < cmax {
-                        let c = String(one[one.index(one.startIndex, offsetBy: ci)])
-                        if charset.contains(Unicode.Scalar(c)!) {
-                            one.insert(contentsOf: "\\", at: one.index(one.startIndex, offsetBy: ci))
-                            ci += 1
-                            cmax += 1
-                        }
-                        ci += 1
-                    }
-                    pattern += one
-                    if i != max - 1 {
-                        pattern += "|"
-                    }
-                    i += 1
-                }
-                pattern += ")"
-                regex = try! NSRegularExpression(pattern: pattern, options: [])
+            if let tmpMapper = newValue, !tmpMapper.isEmpty {
+                let escapedKeys = tmpMapper.keys.map { NSRegularExpression.escapedPattern(for: $0) }
+                let pattern = "(" + escapedKeys.joined(separator: "|") + ")"
+                regex = try? NSRegularExpression(pattern: pattern, options: [])
             } else {
                 regex = nil
             }
@@ -522,7 +517,23 @@ public class TextSimpleEmoticonParser: NSObject, TextParser {
             if let font = t.bs_attribute(NSAttributedString.Key.font, at: oneRange.location) as! CTFont? {
                 fontSize = CTFontGetSize(font)
             }
-            let atr = NSAttributedString.bs_attachmentString(with: emoticon, fontSize: fontSize)
+            let atr: NSMutableAttributedString?
+            if Thread.isMainThread {
+                let box = MainActor.assumeIsolated {
+                    UncheckedMutableAttributedStringBox(
+                        NSAttributedString.bs_attachmentString(with: emoticon, fontSize: fontSize)
+                    )
+                }
+                atr = box.value
+            } else {
+                atr = NSAttributedString.bs_attachmentString(
+                    with: emoticon,
+                    contentMode: .scaleAspectFit,
+                    attachmentSize: CGSize(width: fontSize, height: fontSize),
+                    alignTo: UIFont.systemFont(ofSize: fontSize),
+                    alignment: .center
+                )
+            }
             let backedstring = TextBackedString()
             backedstring.string = subStr
             atr?.bs_set(textBackedString: backedstring, range: NSRange(location: 0, length: atr?.length ?? 0))

@@ -8,12 +8,13 @@
 
 import UIKit
 
-fileprivate var _TextKeyboardViewFrameObserverKey: Int = 0
+@MainActor private var _TextKeyboardViewFrameObserverKey: Int = 0
 
 /// Observer for view's frame/bounds/center/transform
+@MainActor
 fileprivate class TextKeyboardViewFrameObserver: NSObject {
     
-    private var keyboardView: UIView?
+    nonisolated(unsafe) private var keyboardView: UIView?
     @objc public var notifyBlock: ((_ keyboard: UIView?) -> Void)?
     
     @objc(addToKeyboardView:) public func addTo(keyboardView: UIView?) {
@@ -57,10 +58,14 @@ fileprivate class TextKeyboardViewFrameObserver: NSObject {
     }
     
     deinit {
-        removeFrameObserver()
+        keyboardView?.removeObserver(self, forKeyPath: "frame")
+        keyboardView?.removeObserver(self, forKeyPath: "center")
+        keyboardView?.removeObserver(self, forKeyPath: "bounds")
+        keyboardView?.removeObserver(self, forKeyPath: "transform")
+        keyboardView = nil
     }
     
-    override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {
+    nonisolated override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {
         
         let isPrior: Bool = ((change?[.notificationIsPriorKey] as? Int) != 0)
         if isPrior {
@@ -74,8 +79,8 @@ fileprivate class TextKeyboardViewFrameObserver: NSObject {
         if (newVal as? NSNull) == NSNull() {
             newVal = nil
         }
-        if (notifyBlock != nil) {
-            notifyBlock!(keyboardView)
+        MainActor.assumeIsolated {
+            notifyBlock?(keyboardView)
         }
     }
 }
@@ -84,6 +89,7 @@ fileprivate class TextKeyboardViewFrameObserver: NSObject {
  The TextKeyboardObserver protocol defines the method you can use
  to receive system keyboard change information.
  */
+@MainActor
 @objc public protocol TextKeyboardObserver: NSObjectProtocol {
     @objc optional func keyboardChanged(with transition: TextKeyboardTransition)
 }
@@ -124,6 +130,7 @@ public class TextKeyboardTransition: NSObject {
  
  @discussion You should access this class in main thread.
  */
+@MainActor
 public class TextKeyboardManager: NSObject {
     
     /// Get the keyboard window. nil if there's no keyboard window.
@@ -144,13 +151,13 @@ public class TextKeyboardManager: NSObject {
             let windowName = NSStringFromClass(type(of: window))
             if _systemVersion < 9 {
                 // UITextEffectsWindow
-                if windowName.length == 19 && windowName.hasPrefix("UI") && windowName.hasSuffix("TextEffectsWindow") {
+                if windowName.utf16.count == 19 && windowName.hasPrefix("UI") && windowName.hasSuffix("TextEffectsWindow") {
                     
                     kbWindows.append(window)
                 }
             } else {
                 // UIRemoteKeyboardWindow
-                if windowName.length == 22 && windowName.hasPrefix("UI") && windowName.hasSuffix("RemoteKeyboardWindow") {
+                if windowName.utf16.count == 22 && windowName.hasPrefix("UI") && windowName.hasSuffix("RemoteKeyboardWindow") {
                     
                     kbWindows.append(window)
                 }
@@ -246,7 +253,7 @@ public class TextKeyboardManager: NSObject {
         guard let keyboardView = self.keyboardView else {
             return
         }
-        weak var _self = self
+        weak let _self = self
         var observer: TextKeyboardViewFrameObserver? = TextKeyboardViewFrameObserver.observerForView(keyboardView)
         if observer == nil {
             observer = TextKeyboardViewFrameObserver()
@@ -322,7 +329,7 @@ public class TextKeyboardManager: NSObject {
         let windowName = NSStringFromClass(type(of: window))
         if _systemVersion < 9 {
             // UITextEffectsWindow
-            if windowName.length != 19 {
+            if windowName.utf16.count != 19 {
                 return nil
             }
             if !windowName.hasPrefix("UI") {
@@ -333,7 +340,7 @@ public class TextKeyboardManager: NSObject {
             }
         } else {
             // UIRemoteKeyboardWindow
-            if windowName.length != 22 {
+            if windowName.utf16.count != 22 {
                 return nil
             }
             if !windowName.hasPrefix("UI") {
@@ -348,7 +355,7 @@ public class TextKeyboardManager: NSObject {
         // UIInputSetContainerView
         for view: UIView in window.subviews {
             let viewName = NSStringFromClass(type(of: view))
-            if viewName.length != 23 {
+            if viewName.utf16.count != 23 {
                 continue
             }
             if !viewName.hasPrefix("UI") {
@@ -360,7 +367,7 @@ public class TextKeyboardManager: NSObject {
             // UIInputSetHostView
             for subView: UIView in view.subviews {
                 let subViewName = NSStringFromClass(type(of: subView))
-                if subViewName.length != 18 {
+                if subViewName.utf16.count != 18 {
                     continue
                 }
                 if !subViewName.hasPrefix("UI") {
@@ -562,15 +569,5 @@ public class TextKeyboardManager: NSObject {
 }
 
 
-extension UIApplication {
-    
-    private static let runOnce: Void = {
-        TextKeyboardManager.startManager()
-    }()
-    
-    override open var next: UIResponder? {
-        // Called before applicationDidFinishLaunching
-        UIApplication.runOnce
-        return super.next
-    }
-}
+    // Note: Global `UIApplication.next` override was removed to avoid unexpected launch-time side effects.
+    // `TextKeyboardManager.default` starts observing keyboard notifications lazily on first access.

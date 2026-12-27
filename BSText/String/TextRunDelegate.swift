@@ -9,7 +9,7 @@
 import UIKit
 import CoreText
 
-public class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding {
+public class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding, @unchecked Sendable {
     
     var userInfo: NSMutableDictionary?
     @objc public var ascent: CGFloat = 0
@@ -24,9 +24,9 @@ public class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding {
             extentBuffer.initialize(to: self)
             
             var callbacks = CTRunDelegateCallbacks(version: kCTRunDelegateVersion1, dealloc: { (pointer) in
-                
-                pointer.deallocate()
-                
+                let typed = pointer.assumingMemoryBound(to: TextRunDelegate.self)
+                typed.deinitialize(count: 1)
+                typed.deallocate()
             }, getAscent: { (pointer) -> CGFloat in
                 
                 let p = pointer.assumingMemoryBound(to: TextRunDelegate.self)

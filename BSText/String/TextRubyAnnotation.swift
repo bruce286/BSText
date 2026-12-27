@@ -19,7 +19,7 @@ import CoreText
  CTRubyAnnotationRef ctRuby = ruby.ctRubyAnnotation;
  
  */
-public class TextRubyAnnotation: NSObject, NSCopying, NSCoding, NSSecureCoding {
+public class TextRubyAnnotation: NSObject, NSCopying, NSCoding, NSSecureCoding, @unchecked Sendable {
     
     /// Specifies how the ruby text and the base text should be aligned relative to each other.
     @objc public var alignment = CTRubyAlignment.auto
@@ -82,12 +82,14 @@ public class TextRubyAnnotation: NSObject, NSCopying, NSCoding, NSSecureCoding {
     @objc public func ctRubyAnnotation() -> CTRubyAnnotation? {
         
         let hiragana = (textBefore ?? "") as CFString
-        let furigana: UnsafeMutablePointer<CFTypeRef> = UnsafeMutablePointer<CFTypeRef>.allocate(capacity: Int(CTRubyPosition.count.rawValue))
+        let count = Int(CTRubyPosition.count.rawValue)
+        let furigana: UnsafeMutablePointer<CFTypeRef> = UnsafeMutablePointer<CFTypeRef>.allocate(capacity: count)
+        furigana.initialize(repeating: ("" as CFString), count: count)
         defer {
+            furigana.deinitialize(count: count)
             furigana.deallocate()
         }
 
-        furigana.initialize(repeating: ("" as CFString), count: 4)
         furigana[Int(CTRubyPosition.before.rawValue)] = hiragana
         furigana[Int(CTRubyPosition.after.rawValue)] = (textAfter ?? "") as CFString
         furigana[Int(CTRubyPosition.interCharacter.rawValue)] = (textInterCharacter ?? "") as CFString
@@ -116,8 +118,8 @@ public class TextRubyAnnotation: NSObject, NSCopying, NSCoding, NSSecureCoding {
     
     // MARK: - NSCoding
     @objc public func encode(with aCoder: NSCoder) {
-        aCoder.encode(alignment.rawValue, forKey: "alignment")
-        aCoder.encode(overhang.rawValue, forKey: "overhang")
+        aCoder.encode(Int32(alignment.rawValue), forKey: "alignment")
+        aCoder.encode(Int32(overhang.rawValue), forKey: "overhang")
         aCoder.encode(Float(sizeFactor), forKey: "sizeFactor")
         aCoder.encode(textBefore, forKey: "textBefore")
         aCoder.encode(textAfter, forKey: "textAfter")
@@ -127,8 +129,8 @@ public class TextRubyAnnotation: NSObject, NSCopying, NSCoding, NSSecureCoding {
     
     @objc required convenience public init?(coder aDecoder: NSCoder) {
         self.init()
-        alignment = CTRubyAlignment(rawValue: UInt8(aDecoder.decodeInt32(forKey: "alignment")))!
-        overhang = CTRubyOverhang(rawValue: UInt8(aDecoder.decodeInt32(forKey: "overhang")))!
+        alignment = CTRubyAlignment(rawValue: UInt8(truncatingIfNeeded: aDecoder.decodeInt32(forKey: "alignment"))) ?? .auto
+        overhang = CTRubyOverhang(rawValue: UInt8(truncatingIfNeeded: aDecoder.decodeInt32(forKey: "overhang"))) ?? .auto
         sizeFactor = CGFloat(aDecoder.decodeFloat(forKey: "sizeFactor"))
         textBefore = aDecoder.decodeObject(forKey: "textBefore") as? String
         textAfter = aDecoder.decodeObject(forKey: "textAfter") as? String

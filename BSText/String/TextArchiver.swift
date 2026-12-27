@@ -10,62 +10,35 @@ import UIKit
 import CoreImage
 
 /**
- A subclass of `NSKeyedArchiver` which implement `NSKeyedArchiverDelegate` protocol.
+ A subclass of `NSKeyedArchiver` which implements `NSKeyedArchiverDelegate` protocol.
  
- The archiver can encode the object which contains
- CGColor/CGImage/CTRunDelegate/.. (such as NSAttributedString).
+ The archiver can encode objects containing
+ `CGColor` / `CGImage` / `CTRunDelegate` / `CTRubyAnnotation` (such as `NSAttributedString`).
  */
 public class TextArchiver: NSKeyedArchiver, NSKeyedArchiverDelegate {
     
     override public class func archivedData(withRootObject rootObject: Any) -> Data {
-        
-        var data: Data
-        
-        if #available(iOS 11.0, *) {
-            let archiver = TextArchiver(requiringSecureCoding: false)
-            archiver.encodeRootObject(rootObject)
-
-            data = archiver.encodedData
-        } else {
-            let d = NSMutableData()
-            let archiver = TextArchiver(forWritingWith: d)
-            archiver.encodeRootObject(rootObject)
-            archiver.finishEncoding()
-            
-            data = d as Data
-        }
-        
-        return data
+        let archiver = TextArchiver(requiringSecureCoding: false)
+        archiver.encodeRootObject(rootObject)
+        return archiver.encodedData
     }
     
     override public class func archiveRootObject(_ rootObject: Any, toFile path: String) -> Bool {
-        
         let data = self.archivedData(withRootObject: rootObject)
-        
-        var success = false
-        
         do {
             try data.write(to: URL(fileURLWithPath: path), options: .atomicWrite)
-            success = true
-        } catch let err {
-            print(err)
+            return true
+        } catch {
+            return false
         }
-        
-        return success
     }
     
-    @available(iOS, introduced: 10.0, deprecated: 12.0, message: "Use -initRequiringSecureCoding: instead")
+    @available(iOS, introduced: 10.0, deprecated: 12.0, message: "Use init(requiringSecureCoding:) instead")
     private override init() {
         super.init()
-    }
-    
-    @available(iOS, introduced: 2.0, deprecated: 12.0, message: "Use -initRequiringSecureCoding: instead")
-    private override init(forWritingWith data: NSMutableData) {
-        super.init(forWritingWith: data)
         delegate = self
     }
     
-    @available(iOS 11.0, *)
     private override init(requiringSecureCoding requiresSecureCoding: Bool) {
         super.init(requiringSecureCoding: requiresSecureCoding)
         delegate = self
@@ -73,152 +46,109 @@ public class TextArchiver: NSKeyedArchiver, NSKeyedArchiverDelegate {
     
     // MARK: - NSKeyedArchiverDelegate
     public func archiver(_ archiver: NSKeyedArchiver, willEncode object: Any) -> Any? {
-        
         let typeID = CFGetTypeID(object as CFTypeRef)
         
         if typeID == CTRunDelegateGetTypeID() {
-            
             let runDelegate = object as! CTRunDelegate
             let ref = CTRunDelegateGetRefCon(runDelegate)
-            
-            // UnsafeMutableRawPointer 需要用 load 或 (用 assumingMemoryBound 将 UnsafeMutableRawPointer 转为 UnsafeMutablePointer 然后取其 pointee), 不能用 unsafeBitCast
-            // 错误示例：unsafeBitCast(ref, to: TextRunDelegate.self) 会导致 Crash
-//            let p = ref.assumingMemoryBound(to: TextRunDelegate.self)
-//            return p.pointee
             return ref.load(as: TextRunDelegate.self)
-            
         } else if typeID == CTRubyAnnotationGetTypeID() {
-            
             let ctRuby = object as! CTRubyAnnotation
-            let ruby = TextRubyAnnotation.ruby(with: ctRuby)
-            
-            return ruby
-            
+            return TextRubyAnnotation.ruby(with: ctRuby)
         } else if typeID == CGColor.typeID {
-            
-            let anObject = object as! CGColor
-            return BSCGColor(cgColor: anObject)
-            
+            return BSCGColor(cgColor: (object as! CGColor))
         } else if typeID == CGImage.typeID {
-            
-            let anObject = object as! CGImage
-            return BSCGImage(cgImage: anObject)
+            return BSCGImage(cgImage: (object as! CGImage))
         }
         
         return object
     }
 }
 
-// MARK: - 临时用来解决粘贴gif图片的问题（rundelegate会提前释放），后续需要优化，如何保证CTRunDelegate的生命周期
-var k_sharedDelegate = [Int: CTRunDelegate]()
-
 /**
- A subclass of `NSKeyedUnarchiver` which implement `NSKeyedUnarchiverDelegate`
- protocol. The unarchiver can decode the data which is encoded by
- `TextArchiver` or `NSKeyedArchiver`.
+ A subclass of `NSKeyedUnarchiver` which implements `NSKeyedUnarchiverDelegate`
+ protocol. The unarchiver can decode data encoded by `TextArchiver` or `NSKeyedArchiver`,
+ including legacy private mangled wrapper class names.
  */
 public class TextUnarchiver: NSKeyedUnarchiver, NSKeyedUnarchiverDelegate {
     
     override public class func unarchiveObject(with data: Data) -> Any? {
-        if data.count == 0 {
+        guard !data.isEmpty else { return nil }
+        guard let unarchiver = try? TextUnarchiver(forReadingFrom: data) else {
             return nil
         }
-        
-        // MARK: - 临时修复 CTDelegate 的内存引用问题
-        if k_sharedDelegate.count > 0 {
-            TextUnarchiver.clearRef()
+        unarchiver.requiresSecureCoding = false
+        defer {
+            unarchiver.finishDecoding()
         }
-        
-        var unarchiver: TextUnarchiver? = nil
-        
-        if #available(iOS 11.0, *) {
-            do {
-                unarchiver = try TextUnarchiver.init(forReadingFrom: data)
-                unarchiver?.requiresSecureCoding = false
-            } catch let err {
-                print(err)
-            }
-        } else {
-            unarchiver = TextUnarchiver.init(forReadingWith: data)
+        if unarchiver.containsValue(forKey: NSKeyedArchiveRootObjectKey) {
+            return unarchiver.decodeObject(forKey: NSKeyedArchiveRootObjectKey)
         }
-        
-        return unarchiver?.decodeObject()
+        return unarchiver.decodeObject()
     }
     
     override public class func unarchiveObject(withFile path: String) -> Any? {
-        let data = NSData(contentsOfFile: path) as Data?
-        if let aData = data {
-            return self.unarchiveObject(with: aData)
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+            return nil
         }
-        return nil
+        return self.unarchiveObject(with: data)
     }
     
-    @available(iOS, introduced: 2.0, deprecated: 12.0, message: "Use -initForReadingFromData:error: instead")
-    override private init() {
-        super.init()
-        delegate = self
-    }
-    
-    @available(iOS, introduced: 2.0, deprecated: 12.0, message: "Use -initForReadingFromData:error: instead")
-    override private init(forReadingWith data: Data) {
-        super.init(forReadingWith: data)
-        delegate = self
-    }
-    
-    @available(iOS 11.0, *)
     override private init(forReadingFrom data: Data) throws {
         try super.init(forReadingFrom: data)
-        
         delegate = self
+        registerLegacyClassAliases()
+    }
+    
+    private func registerLegacyClassAliases() {
+        setClass(BSCGColor.self, forClassName: "_TtC6BSTextP33_C72E39273DDC44DAA5EC7067D26023719BSCGColor")
+        setClass(BSCGColor.self, forClassName: "BSText.BSCGColor")
+        setClass(BSCGColor.self, forClassName: "YYCGColor")
+        
+        setClass(BSCGImage.self, forClassName: "_TtC6BSTextP33_C72E39273DDC44DAA5EC7067D26023719BSCGImage")
+        setClass(BSCGImage.self, forClassName: "BSText.BSCGImage")
+        setClass(BSCGImage.self, forClassName: "YYCGImage")
+    }
+    
+    /// Balances Foundation's `unarchiver:didDecodeObject:` Objective-C ownership contract
+    /// (`NS_RELEASES_ARGUMENT` on `object`, `NS_RETURNS_RETAINED` on the return value).
+    /// Swift's `@objc` delegate thunk omits both annotations (leaving `object` unconsumed and
+    /// returning via `objc_autoreleaseReturnValue`), which cancels out when returning `object`
+    /// unchanged, but leaks `object` (+1) and under-retains the replacement (-1) whenever a
+    /// different object (e.g. `CTRunDelegate`, `CTRubyAnnotation`, `CGColor`, `CGImage`) is substituted.
+    private func substituteDecodedObject(_ original: AnyObject, with replacement: AnyObject?) -> Any? {
+        Unmanaged.passUnretained(original).release()
+        guard let replacement = replacement else {
+            return nil
+        }
+        _ = Unmanaged.passRetained(replacement)
+        return replacement
     }
     
     // MARK: - NSKeyedUnarchiverDelegate
     public func unarchiver(_ unarchiver: NSKeyedUnarchiver, didDecode object: Any?) -> Any? {
-        
         guard let obj = object else {
             return nil
         }
         
-        if type(of: obj) == TextRunDelegate.self {
-            
-            let runDelegate = obj as! TextRunDelegate
-            let ct = runDelegate.ctRunDelegate
-            // MARK: - 这里有强引用，为什么不强引用它会提前释放？
-            k_sharedDelegate[k_sharedDelegate.count] = ct
-            
-            return ct
-            
-        } else if type(of: obj) == TextRubyAnnotation.self {
-            
-            let ruby = object as! TextRubyAnnotation
-            let ct = ruby.ctRubyAnnotation
-            
-            return ct
-            
-        } else if type(of: obj) == BSCGColor.self {
-            
-            let color = obj as! BSCGColor
-            return color.cgColor
-            
-        } else if type(of: obj) == BSCGImage.self {
-            
-            let image = obj as! BSCGImage
-            return image.cgImage
+        if let runDelegate = obj as? TextRunDelegate {
+            return substituteDecodedObject(runDelegate, with: runDelegate.ctRunDelegate)
+        } else if let ruby = obj as? TextRubyAnnotation {
+            return substituteDecodedObject(ruby, with: ruby.ctRubyAnnotation())
+        } else if let color = obj as? BSCGColor {
+            return substituteDecodedObject(color, with: color.cgColor)
+        } else if let image = obj as? BSCGImage {
+            return substituteDecodedObject(image, with: image.cgImage)
         }
         
         return object
     }
-    
-    private class func clearRef() -> Void {
-        
-        k_sharedDelegate = [Int: CTRunDelegate]()
-    }
 }
 
 /**
- A wrapper for CGColorRef. Used for Archive/Unarchive/Copy.
+ A wrapper for `CGColor` with a stable Objective-C archive class name.
  */
-@objc(_TtC6BSTextP33_C72E39273DDC44DAA5EC7067D26023719BSCGColor)
+@objc(BSTextArchivedCGColor)
 fileprivate final class BSCGColor: NSObject, NSCopying, NSCoding, NSSecureCoding {
     
     var cgColor: CGColor?
@@ -227,42 +157,38 @@ fileprivate final class BSCGColor: NSObject, NSCopying, NSCoding, NSSecureCoding
         super.init()
     }
     
-    @objc fileprivate convenience init(cgColor CGColor: CGColor?) {
+    convenience init(cgColor: CGColor?) {
         self.init()
-        self.cgColor = CGColor
+        self.cgColor = cgColor
     }
     
     // MARK: - NSCopying
-    @objc func copy(with zone: NSZone? = nil) -> Any {
-        let c = BSCGColor(cgColor: cgColor)
-        return c
+    func copy(with zone: NSZone? = nil) -> Any {
+        return BSCGColor(cgColor: cgColor)
     }
     
     // MARK: - NSCoding
-    @objc func encode(with aCoder: NSCoder) {
-        var color: UIColor? = nil
-        if let aColor = cgColor {
-            color = UIColor(cgColor: aColor)
-        }
+    func encode(with aCoder: NSCoder) {
+        let color = cgColor.map { UIColor(cgColor: $0) }
         aCoder.encode(color, forKey: "color")
     }
     
-    @objc required init?(coder aDecoder: NSCoder) {
+    required init?(coder aDecoder: NSCoder) {
         super.init()
-        let color = aDecoder.decodeObject(forKey: "color") as! UIColor?
+        let color = aDecoder.decodeObject(forKey: "color") as? UIColor
         self.cgColor = color?.cgColor
     }
     
     // MARK: - NSSecureCoding
-    @objc public static var supportsSecureCoding: Bool {
+    static var supportsSecureCoding: Bool {
         return true
     }
 }
 
 /**
- A wrapper for CGImage. Used for Archive/Unarchive/Copy.
+ A wrapper for `CGImage` with a stable Objective-C archive class name.
  */
-@objc(_TtC6BSTextP33_C72E39273DDC44DAA5EC7067D26023719BSCGImage)
+@objc(BSTextArchivedCGImage)
 fileprivate final class BSCGImage: NSObject, NSCoding, NSCopying, NSSecureCoding {
     
     var cgImage: CGImage?
@@ -271,35 +197,30 @@ fileprivate final class BSCGImage: NSObject, NSCoding, NSCopying, NSSecureCoding
         super.init()
     }
     
-    @objc fileprivate convenience init(cgImage: CGImage?) {
+    convenience init(cgImage: CGImage?) {
         self.init()
         self.cgImage = cgImage
     }
     
     // MARK: - NSCopying
-    public func copy(with zone: NSZone? = nil) -> Any {
-        let image = BSCGImage()
-        image.cgImage = cgImage
-        return image
+    func copy(with zone: NSZone? = nil) -> Any {
+        return BSCGImage(cgImage: cgImage)
     }
     
     // MARK: - NSCoding
-    public func encode(with aCoder: NSCoder) {
-        var image: UIImage? = nil
-        if let anImage = cgImage {
-            image = UIImage(cgImage: anImage)
-        }
+    func encode(with aCoder: NSCoder) {
+        let image = cgImage.map { UIImage(cgImage: $0) }
         aCoder.encode(image, forKey: "image")
     }
     
-    public required init?(coder aDecoder: NSCoder) {
+    required init?(coder aDecoder: NSCoder) {
         super.init()
         let image = aDecoder.decodeObject(forKey: "image") as? UIImage
         self.cgImage = image?.cgImage
     }
     
     // MARK: - NSSecureCoding
-    @objc public static var supportsSecureCoding: Bool {
+    static var supportsSecureCoding: Bool {
         return true
     }
 }

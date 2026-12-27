@@ -35,9 +35,9 @@ public extension NSParagraphStyle {
         if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.paragraphSpacing, MemoryLayout<CGFloat>.size, &paragraphSpacing) {
             style.paragraphSpacing = paragraphSpacing
         }
-        var alignment: CTTextAlignment?
+        var alignment: CTTextAlignment = .natural
         if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.alignment, MemoryLayout<CTTextAlignment>.size, &alignment) {
-            style.alignment = NSTextAlignment(alignment!)
+            style.alignment = NSTextAlignment(alignment)
         }
         var firstLineHeadIndent: CGFloat = 0
         if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.firstLineHeadIndent, MemoryLayout<CGFloat>.size, &firstLineHeadIndent) {
@@ -51,9 +51,9 @@ public extension NSParagraphStyle {
         if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.tailIndent, MemoryLayout<CGFloat>.size, &tailIndent) {
             style.tailIndent = tailIndent
         }
-        var lineBreakMode: CTLineBreakMode?
+        var lineBreakMode: CTLineBreakMode = .byWordWrapping
         if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.lineBreakMode, MemoryLayout<CTLineBreakMode>.size, &lineBreakMode) {
-            if let aMode = NSLineBreakMode(rawValue: Int(lineBreakMode!.rawValue)) {
+            if let aMode = NSLineBreakMode(rawValue: Int(lineBreakMode.rawValue)) {
                 style.lineBreakMode = aMode
             }
         }
@@ -65,9 +65,9 @@ public extension NSParagraphStyle {
         if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.maximumLineHeight, MemoryLayout<CGFloat>.size, &maximumLineHeight) {
             style.maximumLineHeight = maximumLineHeight
         }
-        var baseWritingDirection: CTWritingDirection?
+        var baseWritingDirection: CTWritingDirection = .natural
         if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.baseWritingDirection, MemoryLayout<CTWritingDirection>.size, &baseWritingDirection) {
-            if let aDirection = NSWritingDirection(rawValue: Int(baseWritingDirection!.rawValue)) {
+            if let aDirection = NSWritingDirection(rawValue: Int(baseWritingDirection.rawValue)) {
                 style.baseWritingDirection = aDirection
             }
         }
@@ -80,24 +80,24 @@ public extension NSParagraphStyle {
             style.paragraphSpacingBefore = paragraphSpacingBefore
         }
         
-        var tabStops: CFArray?
-        if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.tabStops, MemoryLayout<CFArray?>.size, &tabStops) {
-            
-            var tabs = [AnyHashable]()
-            (((tabStops) as? [Any]) as NSArray?)?.enumerateObjects({ obj, idx, stop in
-                let ctTab = obj
-                var tab: NSTextTab? = nil
-                if let aTab = CTTextTabGetOptions(ctTab as! CTTextTab) as? [NSTextTab.OptionKey : Any] {
-                    tab = NSTextTab(textAlignment: NSTextAlignment(CTTextTabGetAlignment(ctTab as! CTTextTab)), location: CGFloat(CTTextTabGetLocation(ctTab as! CTTextTab)), options: aTab)
-                }
-                if let aTab = tab {
-                    tabs.append(aTab)
-                }
-            })
-            if tabs.count != 0 {
-                if let aTabs = tabs as? [NSTextTab] {
-                    style.tabStops = aTabs
-                }
+        var rawTabStops: Unmanaged<CFArray>?
+        if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.tabStops, MemoryLayout<Unmanaged<CFArray>?>.size, &rawTabStops),
+           let rawTabs = rawTabStops?.takeUnretainedValue() as? [Any] {
+            var tabs = [NSTextTab]()
+            for obj in rawTabs {
+                let cfObj = obj as CFTypeRef
+                guard CFGetTypeID(cfObj) == CTTextTabGetTypeID() else { continue }
+                let ctTab = cfObj as! CTTextTab
+                let options = (CTTextTabGetOptions(ctTab) as? [NSTextTab.OptionKey : Any]) ?? [:]
+                let tab = NSTextTab(
+                    textAlignment: NSTextAlignment(CTTextTabGetAlignment(ctTab)),
+                    location: CGFloat(CTTextTabGetLocation(ctTab)),
+                    options: options
+                )
+                tabs.append(tab)
+            }
+            if !tabs.isEmpty {
+                style.tabStops = tabs
             }
         }
         
@@ -113,68 +113,62 @@ public extension NSParagraphStyle {
      Creates and returns a CoreText Paragraph Style. (need call CFRelease() after used)
      */
     @objc func bs_CTStyle() -> CTParagraphStyle {
-        
-        var settings = [CTParagraphStyleSetting]()
-        
-        var lineSpacing: CGFloat = self.lineSpacing
-        settings.append(CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: &lineSpacing))
-        
-        var paragraphSpacing: CGFloat = self.paragraphSpacing
-        settings.append(CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: &paragraphSpacing))
-        
+        var lineSpacing = self.lineSpacing
+        var paragraphSpacing = self.paragraphSpacing
         var alignment = CTTextAlignment(self.alignment)
-        settings.append(CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: &alignment))
-        
-        var firstLineHeadIndent: CGFloat = self.firstLineHeadIndent
-        settings.append(CTParagraphStyleSetting(spec: .firstLineHeadIndent, valueSize: MemoryLayout<CGFloat>.size, value: &firstLineHeadIndent))
-        
-        var headIndent: CGFloat = self.headIndent
-        settings.append(CTParagraphStyleSetting(spec: .headIndent, valueSize: MemoryLayout<CGFloat>.size, value: &headIndent))
-        
-        var tailIndent: CGFloat = self.tailIndent
-        settings.append(CTParagraphStyleSetting(spec: .tailIndent, valueSize: MemoryLayout<CGFloat>.size, value: &tailIndent))
+        var firstLineHeadIndent = self.firstLineHeadIndent
+        var headIndent = self.headIndent
+        var tailIndent = self.tailIndent
+        var paraLineBreak = CTLineBreakMode(rawValue: UInt8(self.lineBreakMode.rawValue)) ?? .byWordWrapping
+        var minimumLineHeight = self.minimumLineHeight
+        var maximumLineHeight = self.maximumLineHeight
+        var paraWritingDirection = CTWritingDirection(rawValue: Int8(self.baseWritingDirection.rawValue)) ?? .natural
+        var lineHeightMultiple = self.lineHeightMultiple
+        var paragraphSpacingBefore = self.paragraphSpacingBefore
+        var defaultTabInterval = self.defaultTabInterval
 
-        var paraLineBreak = CTLineBreakMode(rawValue: UInt8(self.lineBreakMode.rawValue))
-        settings.append(CTParagraphStyleSetting(spec: .lineBreakMode, valueSize: MemoryLayout<CTLineBreakMode>.size, value: &paraLineBreak))
-        
-        var minimumLineHeight: CGFloat = self.minimumLineHeight
-        settings.append(CTParagraphStyleSetting(spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: &minimumLineHeight))
-        
-        var maximumLineHeight: CGFloat = self.maximumLineHeight
-        settings.append(CTParagraphStyleSetting(spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: &maximumLineHeight))
-        
-        var paraWritingDirection = CTWritingDirection(rawValue: Int8(self.baseWritingDirection.rawValue))
-        settings.append(CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: &paraWritingDirection))
-        
-        var lineHeightMultiple: CGFloat = self.lineHeightMultiple
-        settings.append(CTParagraphStyleSetting(spec: .lineHeightMultiple, valueSize: MemoryLayout<CGFloat>.size, value: &lineHeightMultiple))
-        
-        var paragraphSpacingBefore: CGFloat = self.paragraphSpacingBefore
-        settings.append(CTParagraphStyleSetting(spec: .paragraphSpacingBefore, valueSize: MemoryLayout<CGFloat>.size, value: &paragraphSpacingBefore))
+        let hasTabStops = self.responds(to: #selector(getter: self.tabStops)) && !self.tabStops.isEmpty
+        let hasDefaultTab = self.responds(to: #selector(getter: self.tabStops)) && self.responds(to: #selector(getter: self.defaultTabInterval))
+        let ctTabs: [CTTextTab] = hasTabStops ? self.tabStops.map { tab_ in
+            CTTextTabCreate(CTTextAlignment(tab_.alignment), Double(tab_.location), tab_.options as CFDictionary)
+        } : []
+        var cfTabs: CFArray = ctTabs as CFArray
 
-        if self.responds(to: #selector(getter: self.tabStops)) {
-            var tabs: [AnyHashable] = []
-            
-            let numTabs: Int = self.tabStops.count
-            if numTabs != 0 {
-                (self.tabStops as NSArray).enumerateObjects({ tab, idx, stop in
-                    let tab_: NSTextTab = tab as! NSTextTab
-                    
-                    let ctTab = CTTextTabCreate(CTTextAlignment.init(tab_.alignment), Double(tab_.location), tab_.options as CFDictionary)
-                    
-                    tabs.append(ctTab)
-                })
-                var tabStops = tabs
-                settings.append(CTParagraphStyleSetting(spec: .tabStops, valueSize: MemoryLayout<CFArray>.size, value: &tabStops))
+        return withUnsafePointer(to: &lineSpacing) { pLineSpacing in
+        withUnsafePointer(to: &paragraphSpacing) { pParagraphSpacing in
+        withUnsafePointer(to: &alignment) { pAlignment in
+        withUnsafePointer(to: &firstLineHeadIndent) { pFirstLineHeadIndent in
+        withUnsafePointer(to: &headIndent) { pHeadIndent in
+        withUnsafePointer(to: &tailIndent) { pTailIndent in
+        withUnsafePointer(to: &paraLineBreak) { pLineBreak in
+        withUnsafePointer(to: &minimumLineHeight) { pMinLineHeight in
+        withUnsafePointer(to: &maximumLineHeight) { pMaxLineHeight in
+        withUnsafePointer(to: &paraWritingDirection) { pWritingDirection in
+        withUnsafePointer(to: &lineHeightMultiple) { pLineHeightMultiple in
+        withUnsafePointer(to: &paragraphSpacingBefore) { pParagraphSpacingBefore in
+        withUnsafePointer(to: &defaultTabInterval) { pDefaultTabInterval in
+        withUnsafePointer(to: &cfTabs) { pTabStops in
+            var settings: [CTParagraphStyleSetting] = [
+                CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: pLineSpacing),
+                CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: pParagraphSpacing),
+                CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: pAlignment),
+                CTParagraphStyleSetting(spec: .firstLineHeadIndent, valueSize: MemoryLayout<CGFloat>.size, value: pFirstLineHeadIndent),
+                CTParagraphStyleSetting(spec: .headIndent, valueSize: MemoryLayout<CGFloat>.size, value: pHeadIndent),
+                CTParagraphStyleSetting(spec: .tailIndent, valueSize: MemoryLayout<CGFloat>.size, value: pTailIndent),
+                CTParagraphStyleSetting(spec: .lineBreakMode, valueSize: MemoryLayout<CTLineBreakMode>.size, value: pLineBreak),
+                CTParagraphStyleSetting(spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: pMinLineHeight),
+                CTParagraphStyleSetting(spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: pMaxLineHeight),
+                CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: pWritingDirection),
+                CTParagraphStyleSetting(spec: .lineHeightMultiple, valueSize: MemoryLayout<CGFloat>.size, value: pLineHeightMultiple),
+                CTParagraphStyleSetting(spec: .paragraphSpacingBefore, valueSize: MemoryLayout<CGFloat>.size, value: pParagraphSpacingBefore),
+            ]
+            if hasTabStops {
+                settings.append(CTParagraphStyleSetting(spec: .tabStops, valueSize: MemoryLayout<CFArray>.size, value: pTabStops))
             }
-            
-            if self.responds(to: #selector(getter: self.defaultTabInterval)) {
-                var defaultTabInterval: CGFloat = self.defaultTabInterval
-                settings.append(CTParagraphStyleSetting(spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size, value: &defaultTabInterval))
+            if hasDefaultTab {
+                settings.append(CTParagraphStyleSetting(spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size, value: pDefaultTabInterval))
             }
-        }
-        
-        let style = CTParagraphStyleCreate(settings, settings.count)
-        return style
+            return CTParagraphStyleCreate(settings, settings.count)
+        }}}}}}}}}}}}}}
     }
 }

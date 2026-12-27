@@ -66,6 +66,62 @@ public struct BSTextViewWrapper: UIViewRepresentable {
         configure(uiView, coordinator: context.coordinator, force: false)
     }
 
+    @available(iOS 16.0, *)
+    public func sizeThatFits(_ proposal: ProposedViewSize, uiView: BSText.BSTextView, context: Context) -> CGSize? {
+        if isScrollEnabled && proposal.height != nil {
+            return nil
+        }
+
+        let isUnboundedWidth: Bool
+        let targetWidth: CGFloat
+        if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth > 0 {
+            targetWidth = TextUtilities.textCGFloat(pixelRound: proposedWidth)
+            isUnboundedWidth = false
+        } else if let proposedWidth = proposal.width, proposedWidth == 0 {
+            targetWidth = 0
+            isUnboundedWidth = false
+        } else {
+            targetWidth = TextContainer.textContainerMaxSize.width
+            isUnboundedWidth = true
+        }
+
+        let fallbackFont = font ?? uiView.font ?? UIFont.systemFont(ofSize: 12)
+        let fallbackColor = textColor ?? uiView.textColor ?? UIColor.black
+        let sourceText: NSAttributedString
+        switch mode {
+        case .readOnlyAttributed(let attr):
+            sourceText = attr
+        case .readOnlyPlain(let str):
+            sourceText = NSAttributedString(string: str, attributes: [.font: fallbackFont, .foregroundColor: fallbackColor])
+        case .boundPlain(let binding):
+            sourceText = NSAttributedString(string: binding.wrappedValue, attributes: [.font: fallbackFont, .foregroundColor: fallbackColor])
+        case .boundAttributed(let binding):
+            sourceText = binding.wrappedValue
+        }
+
+        let insets = uiView.textContainerInset
+        let container = TextContainer()
+        container.size = CGSize(width: targetWidth, height: TextContainer.textContainerMaxSize.height)
+        container.insets = insets
+        container.maximumNumberOfRows = 0
+
+        let traitScale = uiView.traitCollection.displayScale
+        let screenScale = uiView.window?.screen.scale ?? TextUtilities.textScreenScale
+        let displayScale = traitScale > 0 ? traitScale : (screenScale > 0 ? screenScale : 1)
+        let layout = BSTextLayoutCache.shared.layout(
+            container: container,
+            text: sourceText,
+            displayScale: displayScale,
+            layoutDirection: uiView.effectiveUserInterfaceLayoutDirection,
+            contentSizeCategory: uiView.traitCollection.preferredContentSizeCategory
+        )
+        let bounding = layout?.textBoundingSize ?? .zero
+        let measuredWidth = isUnboundedWidth ? ceil(bounding.width) : targetWidth
+        let minHeight = ceil(fallbackFont.lineHeight + insets.top + insets.bottom)
+        let measuredHeight = max(ceil(bounding.height), minHeight)
+        return CGSize(width: measuredWidth, height: measuredHeight)
+    }
+
     private func configure(_ textView: BSText.BSTextView, coordinator: Coordinator, force: Bool) {
         if force || textView.isEditable != isEditable {
             textView.isEditable = isEditable
@@ -97,6 +153,10 @@ public struct BSTextViewWrapper: UIViewRepresentable {
         }
 
         guard !coordinator.isUpdatingFromUIKit else { return }
+        if !force && textView.markedTextRange != nil { return }
+
+        coordinator.isApplyingSwiftUIUpdate = true
+        defer { coordinator.isApplyingSwiftUIUpdate = false }
 
         switch mode {
         case .readOnlyAttributed(let attr):
@@ -138,12 +198,14 @@ public struct BSTextViewWrapper: UIViewRepresentable {
     public final class Coordinator: NSObject, TextViewDelegate {
         var parent: BSTextViewWrapper
         var isUpdatingFromUIKit = false
+        var isApplyingSwiftUIUpdate = false
 
         init(parent: BSTextViewWrapper) {
             self.parent = parent
         }
 
         public func textViewDidChange(_ textView: BSText.BSTextView) {
+            guard !isApplyingSwiftUIUpdate else { return }
             isUpdatingFromUIKit = true
             defer { isUpdatingFromUIKit = false }
 

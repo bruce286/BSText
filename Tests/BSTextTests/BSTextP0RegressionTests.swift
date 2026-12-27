@@ -1,6 +1,8 @@
 import XCTest
 @testable import BSText
+#if canImport(BSTextSwiftUI)
 import BSTextSwiftUI
+#endif
 
 final class BSTextP0RegressionTests: XCTestCase {
 

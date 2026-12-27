@@ -34,10 +34,7 @@ jobs:
           xcodebuild test \
             -scheme BSText-Package \
             -enableThreadSanitizer YES \
-            -only-testing:BSTextTests/BSTextP0RegressionTests \
-            -only-testing:BSTextTests/BSTextP2ArchitectureTests \
-            -only-testing:BSTextTests/BSTextP3ReleaseTests \
-            -only-testing:BSTextTests/BSTextModernEcosystemTests \
+            -skip-testing:BSTextTests/BSTextPerformanceBenchmarks \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             CODE_SIGNING_ALLOWED=NO
 
@@ -47,4 +44,13 @@ jobs:
             -project Framework/BSText.xcodeproj \
             -scheme BSText \
             -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify App Extension API Compliance
+        run: |
+          xcodebuild build \
+            -project Framework/BSText.xcodeproj \
+            -scheme BSText \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            APPLICATION_EXTENSION_API_ONLY=YES \
             CODE_SIGNING_ALLOWED=NO

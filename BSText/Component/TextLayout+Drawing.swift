@@ -246,7 +246,7 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
         CTRunGetPositions(run, CFRangeMake(0, 0), glyphPositions)
         
         let fillColor = dynamicFill ?? staticFill ?? UIColor.label.resolvedColor(with: resolvedTraits).cgColor
-        let strokeWidth = runAttrs[kCTStrokeWidthAttributeName as String] as? Int ?? 0
+        let strokeWidth = CGFloat((runAttrs[kCTStrokeWidthAttributeName as String] as? NSNumber)?.doubleValue ?? 0)
         
         context.saveGState()
         do {
@@ -257,7 +257,7 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
                 
                 let strokeColor = dynamicStroke ?? staticStroke ?? fillColor
                 context.setStrokeColor(strokeColor)
-                context.setLineWidth(CTFontGetSize(runFont) * CGFloat(abs(Float(strokeWidth) * 0.01)))
+                context.setLineWidth(CTFontGetSize(runFont) * abs(strokeWidth * 0.01))
                 if strokeWidth > 0 {
                     context.setTextDrawingMode(.stroke)
                 } else {
@@ -275,8 +275,10 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
                 let ascent: CGFloat = CTFontGetAscent(runFont)
                 let descent: CGFloat = CTFontGetDescent(runFont)
                 let glyphTransform = glyphTransformValue?.cgAffineTransformValue
-                let zeroPoint = UnsafeMutablePointer<CGPoint>.allocate(capacity: 1)
-                zeroPoint.pointee = CGPoint.zero
+                let isColorBitmap = TextUtilities.textCTFontContainsColorBitmapGlyphs(runFont)
+                let cgFont = isColorBitmap ? nil : CTFontCopyGraphicsFont(runFont, nil)
+                let fontSize = CTFontGetSize(runFont)
+                var zeroPoint = CGPoint.zero
                 
                 for oneRange in runRanges ?? [] {
                     let range = oneRange.glyphRangeInRun
@@ -306,13 +308,12 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
                                 context.rotate(by: TextUtilities.textRadians(from: (-90)))
                                 context.textPosition = CGPoint(x: line.position.y - size.height + glyphPositions[g].x, y: line.position.x + verticalOffset + glyphPositions[g].y)
                             }
-                            if TextUtilities.textCTFontContainsColorBitmapGlyphs((runFont)) {
-                                CTFontDrawGlyphs(runFont, glyphs + g, zeroPoint, 1, context)
-                            } else {
-                                let cgFont = CTFontCopyGraphicsFont(runFont, nil)
+                            if isColorBitmap {
+                                CTFontDrawGlyphs(runFont, glyphs + g, &zeroPoint, 1, context)
+                            } else if let cgFont = cgFont {
                                 context.setFont(cgFont)
-                                context.setFontSize(CTFontGetSize(runFont))
-                                context.showGlyphs(Array(UnsafeBufferPointer(start: glyphs + g, count: 1)), at: Array(UnsafeBufferPointer(start: zeroPoint, count: 1)))
+                                context.setFontSize(fontSize)
+                                CTFontDrawGlyphs(runFont, glyphs + g, &zeroPoint, 1, context)
                             }
                         }
                         context.restoreGState()
@@ -321,7 +322,6 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
                 
                 runStrIdx.deallocate()
                 glyphAdvances.deallocate()
-                zeroPoint.deallocate()
                 
             } else {
                 if glyphTransformValue != nil {
@@ -640,6 +640,7 @@ private func TextDrawBlockBorder(_ layout: TextLayout, context: CGContext, size:
     context.translateBy(x: point.x, y: point.y)
     let isVertical = layout.container.isVerticalForm
     let verticalOffset: CGFloat = isVertical ? (size.width - layout.container.size.width) : 0
+    let resolvedTraits = UITraitCollection.current
     let lines = layout.lines
     
     var l = 0, lMax = lines.count
@@ -724,6 +725,7 @@ private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSi
     context.translateBy(x: point.x, y: point.y)
     let isVertical = layout.container.isVerticalForm
     let verticalOffset: CGFloat = isVertical ? (size.width - layout.container.size.width) : 0
+    let resolvedTraits = UITraitCollection.current
     let lines = layout.lines
     let borderKey = (type == TextBorderType.normal ? TextAttribute.textBorderAttributeName : TextAttribute.textBackgroundBorderAttributeName)
     var needJumpRun = false
@@ -778,7 +780,10 @@ private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSi
                 if endFound {
                     break
                 }
-                let iLine = lines[ll]
+                var iLine = lines[ll]
+                if let tmpL = layout.truncatedLine, tmpL.index == iLine.index {
+                    iLine = tmpL
+                }
                 let iRuns = CTLineGetGlyphRuns(iLine.ctLine!)
                 var extLineRect = CGRect.null
                 
@@ -801,7 +806,7 @@ private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSi
                     if isVertical {
                         TextUtilities.numberSwap(&iRunPosition.x, b: &iRunPosition.y)
                         iRunPosition.y += iLine.position.y
-                        let iRect = CGRect(x: verticalOffset + line.position.x - descent, y: iRunPosition.y, width: ascent + descent, height: iRunWidth)
+                        let iRect = CGRect(x: verticalOffset + iLine.position.x - descent, y: iRunPosition.y, width: ascent + descent, height: iRunWidth)
                         if extLineRect.isNull {
                             extLineRect = iRect
                         } else {
@@ -822,7 +827,11 @@ private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSi
                 }
             }
             var drawRects = [NSValue]()
-            var curRect = runRects.first!.cgRectValue
+            guard let firstRect = runRects.first?.cgRectValue else {
+                r += 1
+                continue
+            }
+            var curRect = firstRect
             let reMax = runRects.count
             for re in 0..<reMax {
                 let rect = runRects[re].cgRectValue
@@ -1049,8 +1058,10 @@ private func TextDrawAttachment(_ layout: TextLayout, context: CGContext?, size:
         if let img = image {
             asize = img.size
         } else if let v = view {
+            guard Thread.isMainThread else { continue }
             asize = MainActor.assumeIsolated { v.frame.size }
         } else {
+            guard Thread.isMainThread else { continue }
             asize = layer!.frame.size
         }
         var rect = (layout.attachmentRects?[i])?.cgRectValue
@@ -1073,12 +1084,14 @@ private func TextDrawAttachment(_ layout: TextLayout, context: CGContext?, size:
                 context?.restoreGState()
             }
         } else if let v = view {
+            guard Thread.isMainThread else { continue }
             let finalRect = rect!
             MainActor.assumeIsolated {
                 v.frame = finalRect
                 targetView?.addSubview(v)
             }
         } else if layer != nil {
+            guard Thread.isMainThread else { continue }
             layer!.frame = rect!
             targetLayer?.addSublayer(layer!)
         }
@@ -1091,6 +1104,7 @@ private func TextDrawShadow(_ layout: TextLayout, context: CGContext, size: CGSi
     let offsetAlterX: CGFloat = size.width + 0xffff
     let isVertical = layout.container.isVerticalForm
     let verticalOffset: CGFloat = isVertical ? (size.width - layout.container.size.width) : 0
+    let resolvedTraits = UITraitCollection.current
     context.saveGState()
     do {
         context.translateBy(x: point.x, y: point.y)
@@ -1133,7 +1147,8 @@ private func TextDrawShadow(_ layout: TextLayout, context: CGContext, size: CGSi
                     offset.width -= offsetAlterX
                     context.saveGState()
                     do {
-                        context.setShadow(offset: offset, blur: shadow!.radius, color: shadow!.color!.cgColor)
+                        let resolvedColor = shadow!.color!.resolvedColor(with: resolvedTraits)
+                        context.setShadow(offset: offset, blur: shadow!.radius, color: resolvedColor.cgColor)
                         context.setBlendMode(shadow!.blendMode)
                         context.translateBy(x: offsetAlterX, y: 0)
                         TextDrawRun(line: line, run: run, context: context, size: size, isVertical: isVertical, runRanges: lineRunRanges?[r], verticalOffset: verticalOffset)
@@ -1156,6 +1171,7 @@ private func TextDrawInnerShadow(_ layout: TextLayout, context: CGContext, size:
     context.textMatrix = .identity
     let isVertical = layout.container.isVerticalForm
     let verticalOffset: CGFloat = isVertical ? (size.width - layout.container.size.width) : 0
+    let resolvedTraits = UITraitCollection.current
     let lines = layout.lines
     
     let lMax = lines.count
@@ -1198,28 +1214,27 @@ private func TextDrawInnerShadow(_ layout: TextLayout, context: CGContext, size:
                 if let _ = runAttrs[TextAttribute.textGlyphTransformAttributeName] as? NSValue {
                     runImageBounds = CGRect(x: 0, y: 0, width: size.width, height: size.height)
                 }
-                // text inner shadow
+                // text inner shadow (2 transparency layers: outer glyph mask + inner cutout shadow)
+                let resolvedColor = shadow!.color!.resolvedColor(with: resolvedTraits)
                 context.saveGState()
                 do {
                     context.setBlendMode(shadow!.blendMode)
                     context.setShadow(offset: CGSize.zero, blur: 0, color: nil)
-                    context.setAlpha(shadow!.color!.cgColor.alpha)
+                    context.setAlpha(resolvedColor.cgColor.alpha)
                     context.clip(to: runImageBounds)
                     context.beginTransparencyLayer(auxiliaryInfo: nil)
                     do {
-                        let opaqueShadowColor = shadow!.color!.withAlphaComponent(1)
-                        context.setShadow(offset: shadow!.offset, blur: shadow!.radius, color: opaqueShadowColor.cgColor)
-                        context.setFillColor(opaqueShadowColor.cgColor)
-                        context.setBlendMode(CGBlendMode.sourceOut)
+                        TextDrawRun(line: line, run: run, context: context, size: size, isVertical: isVertical, runRanges: lineRunRanges?[r], verticalOffset: verticalOffset)
+                        context.setBlendMode(CGBlendMode.sourceIn)
+                        let opaqueShadowColor = resolvedColor.withAlphaComponent(1).cgColor
                         context.beginTransparencyLayer(auxiliaryInfo: nil)
                         do {
+                            context.setShadow(offset: shadow!.offset, blur: shadow!.radius, color: opaqueShadowColor)
+                            context.setFillColor(opaqueShadowColor)
                             context.fill(runImageBounds)
-                            context.setBlendMode(CGBlendMode.destinationIn)
-                            context.beginTransparencyLayer(auxiliaryInfo: nil)
-                            do {
-                                TextDrawRun(line: line, run: run, context: context, size: size, isVertical: isVertical, runRanges: lineRunRanges?[r], verticalOffset: verticalOffset)
-                            }
-                            context.endTransparencyLayer()
+                            context.setShadow(offset: CGSize.zero, blur: 0, color: nil)
+                            context.setBlendMode(CGBlendMode.destinationOut)
+                            TextDrawRun(line: line, run: run, context: context, size: size, isVertical: isVertical, runRanges: lineRunRanges?[r], verticalOffset: verticalOffset)
                         }
                         context.endTransparencyLayer()
                     }
@@ -1235,7 +1250,22 @@ private func TextDrawInnerShadow(_ layout: TextLayout, context: CGContext, size:
 
 private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, op: TextDebugOption?) {
     
-    UIGraphicsPushContext(context)
+    let resolvedTraits = UITraitCollection.current
+    func drawDebugNumber(_ text: String, color: UIColor, at position: CGPoint) {
+        let resolvedCG = color.resolvedColor(with: resolvedTraits).cgColor
+        let font = CTFontCreateWithName("Helvetica" as CFString, 6, nil)
+        let attr = NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(rawValue: kCTFontAttributeName as String): font,
+            NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): resolvedCG
+        ])
+        let ctLine = CTLineCreateWithAttributedString(attr as CFAttributedString)
+        context.saveGState()
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        context.textPosition = CGPoint(x: position.x, y: position.y + 6)
+        CTLineDraw(ctLine, context)
+        context.restoreGState()
+    }
+
     context.saveGState()
     context.translateBy(x: point.x, y: point.y)
     context.setLineWidth(1.0 / TextUtilities.textScreenScale)
@@ -1263,8 +1293,8 @@ private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSiz
         for ex in layout.container.exclusionPaths ?? [] {
             path?.append(ex)
         }
-        if op?.ctFrameFillColor != nil {
-            op!.ctFrameFillColor!.setFill()
+        if let fillColor = op?.ctFrameFillColor {
+            context.setFillColor(fillColor.resolvedColor(with: resolvedTraits).cgColor)
             if layout.container.pathLineWidth > 0 {
                 context.saveGState()
                 do {
@@ -1277,7 +1307,7 @@ private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSiz
                             context.fillPath()
                         }
                         context.setBlendMode(CGBlendMode.destinationOut)
-                        UIColor.black.setFill()
+                        context.setFillColor(UIColor.black.cgColor)
                         let cgPath = path!.cgPath.copy(strokingWithWidth: layout.container.pathLineWidth, lineCap: .butt, lineJoin: .miter, miterLimit: 0, transform: .identity)
                         //if cgPath
                         context.addPath(cgPath)
@@ -1295,13 +1325,13 @@ private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSiz
                 }
             }
         }
-        if ((op?.ctFrameBorderColor) != nil) {
+        if let borderColor = op?.ctFrameBorderColor {
             context.saveGState()
             do {
                 if layout.container.pathLineWidth > 0 {
                     context.setLineWidth(layout.container.pathLineWidth)
                 }
-                op!.ctFrameBorderColor!.setStroke()
+                context.setStrokeColor(borderColor.resolvedColor(with: resolvedTraits).cgColor)
                 context.addPath(path!.cgPath)
                 context.strokePath()
             }
@@ -1317,18 +1347,18 @@ private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSiz
             line = tmp
         }
         let lineBounds = line.bounds
-        if op?.ctLineFillColor != nil {
-            op!.ctLineFillColor!.setFill()
+        if let fillColor = op?.ctLineFillColor {
+            context.setFillColor(fillColor.resolvedColor(with: resolvedTraits).cgColor)
             context.addRect(TextUtilities.textCGRect(pixelRound: lineBounds))
             context.fillPath()
         }
-        if op?.ctLineBorderColor != nil {
-            op!.ctLineBorderColor!.setStroke()
+        if let borderColor = op?.ctLineBorderColor {
+            context.setStrokeColor(borderColor.resolvedColor(with: resolvedTraits).cgColor)
             context.addRect(TextUtilities.textCGRect(pixelHalf: lineBounds))
             context.strokePath()
         }
-        if op?.baselineColor != nil {
-            op!.baselineColor!.setStroke()
+        if let baseColor = op?.baselineColor {
+            context.setStrokeColor(baseColor.resolvedColor(with: resolvedTraits).cgColor)
             if isVertical {
                 let x: CGFloat = TextUtilities.textCGFloat(pixelHalf: line.position.x)
                 let y1: CGFloat = TextUtilities.textCGFloat(pixelHalf: line.top)
@@ -1345,12 +1375,8 @@ private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSiz
                 context.strokePath()
             }
         }
-        if op?.ctLineNumberColor != nil {
-            op!.ctLineNumberColor!.set()
-            let num = NSMutableAttributedString(string: l.description)
-            num.bs_color = op?.ctLineNumberColor
-            num.bs_font = UIFont.systemFont(ofSize: 6)
-            num.draw(at: CGPoint(x: line.position.x, y: line.position.y - (isVertical ? 1 : 6)))
+        if let numColor = op?.ctLineNumberColor {
+            drawDebugNumber(l.description, color: numColor, at: CGPoint(x: line.position.x, y: line.position.y - (isVertical ? 1 : 6)))
         }
         if op?.ctRunFillColor != nil || op?.ctRunBorderColor != nil || op?.ctRunNumberColor != nil || op?.cgGlyphFillColor != nil || op?.cgGlyphBorderColor != nil {
             let runs = CTLineGetGlyphRuns(line.ctLine!)
@@ -1385,22 +1411,18 @@ private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSiz
                 } else {
                     runTypoBounds = CGRect(x: runPosition.x, y: line.position.y - ascent, width: width, height: ascent + descent)
                 }
-                if op?.ctRunFillColor != nil {
-                    op!.ctRunFillColor!.setFill()
+                if let fillColor = op?.ctRunFillColor {
+                    context.setFillColor(fillColor.resolvedColor(with: resolvedTraits).cgColor)
                     context.addRect(TextUtilities.textCGRect(pixelRound: runTypoBounds))
                     context.fillPath()
                 }
-                if op?.ctRunBorderColor != nil {
-                    op!.ctRunBorderColor!.setStroke()
+                if let borderColor = op?.ctRunBorderColor {
+                    context.setStrokeColor(borderColor.resolvedColor(with: resolvedTraits).cgColor)
                     context.addRect(TextUtilities.textCGRect(pixelHalf: runTypoBounds))
                     context.strokePath()
                 }
-                if op?.ctRunNumberColor != nil {
-                    op!.ctRunNumberColor!.set()
-                    let num = NSMutableAttributedString(string: r.description)
-                    num.bs_color = op?.ctRunNumberColor
-                    num.bs_font = UIFont.systemFont(ofSize: 6)
-                    num.draw(at: CGPoint(x: runTypoBounds.origin.x, y: runTypoBounds.origin.y - 1))
+                if let numColor = op?.ctRunNumberColor {
+                    drawDebugNumber(r.description, color: numColor, at: CGPoint(x: runTypoBounds.origin.x, y: runTypoBounds.origin.y - 1))
                 }
                 if op?.cgGlyphBorderColor != nil || op?.cgGlyphFillColor != nil {
                     for g in 0..<glyphCount {
@@ -1417,13 +1439,13 @@ private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSiz
                             pos.y = runPosition.y
                             rect = CGRect(x: pos.x, y: pos.y - ascent, width: adv.width, height: runTypoBounds.size.height)
                         }
-                        if op?.cgGlyphFillColor != nil {
-                            op!.cgGlyphFillColor!.setFill()
+                        if let fillColor = op?.cgGlyphFillColor {
+                            context.setFillColor(fillColor.resolvedColor(with: resolvedTraits).cgColor)
                             context.addRect(TextUtilities.textCGRect(pixelRound: rect))
                             context.fillPath()
                         }
-                        if op?.cgGlyphBorderColor != nil {
-                            op!.cgGlyphBorderColor!.setStroke()
+                        if let borderColor = op?.cgGlyphBorderColor {
+                            context.setStrokeColor(borderColor.resolvedColor(with: resolvedTraits).cgColor)
                             context.addRect(TextUtilities.textCGRect(pixelHalf: rect))
                             context.strokePath()
                         }
@@ -1435,5 +1457,4 @@ private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSiz
         }
     }
     context.restoreGState()
-    UIGraphicsPopContext()
 }

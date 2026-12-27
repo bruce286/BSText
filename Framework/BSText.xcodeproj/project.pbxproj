@@ -51,6 +51,17 @@
 		A1B2C3D42C0000010000000E /* BSTextView+Editing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000E /* BSTextView+Editing.swift */; };
 		A1B2C3D42C0000010000000F /* BSTextView+TextInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000000F /* BSTextView+TextInput.swift */; };
 		A1B2C3D42C00000100000010 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000010 /* PrivacyInfo.xcprivacy */; };
+		A1B2C3D42C00000100000011 /* BSLabelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000011 /* BSLabelView.swift */; };
+		A1B2C3D42C00000100000012 /* BSTextViewWrapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000012 /* BSTextViewWrapper.swift */; };
+		A1B2C3D42C00000100000013 /* BSTextYYImageLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000013 /* BSTextYYImageLoader.swift */; };
+		A1B2C3D42C00000100000014 /* BSTextDSLAndParsersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000014 /* BSTextDSLAndParsersTests.swift */; };
+		A1B2C3D42C00000100000015 /* BSTextModernEcosystemTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000015 /* BSTextModernEcosystemTests.swift */; };
+		A1B2C3D42C00000100000016 /* BSTextP0RegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000016 /* BSTextP0RegressionTests.swift */; };
+		A1B2C3D42C00000100000017 /* BSTextP2ArchitectureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000017 /* BSTextP2ArchitectureTests.swift */; };
+		A1B2C3D42C00000100000018 /* BSTextP3ReleaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000018 /* BSTextP3ReleaseTests.swift */; };
+		A1B2C3D42C00000100000019 /* BSTextPerformanceBenchmarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C00000200000019 /* BSTextPerformanceBenchmarks.swift */; };
+		A1B2C3D42C0000010000001A /* BSTextPhase1HardeningTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000001A /* BSTextPhase1HardeningTests.swift */; };
+		A1B2C3D42C0000010000001B /* BSTextPhase2And3VerificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42C0000020000001B /* BSTextPhase2And3VerificationTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -111,6 +122,17 @@
 		A1B2C3D42C0000020000000E /* BSTextView+Editing.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "BSTextView+Editing.swift"; sourceTree = "<group>"; };
 		A1B2C3D42C0000020000000F /* BSTextView+TextInput.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "BSTextView+TextInput.swift"; sourceTree = "<group>"; };
 		A1B2C3D42C00000200000010 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = PrivacyInfo.xcprivacy; path = ../../BSText/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000011 /* BSLabelView.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSLabelView.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000012 /* BSTextViewWrapper.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextViewWrapper.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000013 /* BSTextYYImageLoader.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextYYImageLoader.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000014 /* BSTextDSLAndParsersTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextDSLAndParsersTests.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000015 /* BSTextModernEcosystemTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextModernEcosystemTests.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000016 /* BSTextP0RegressionTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextP0RegressionTests.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000017 /* BSTextP2ArchitectureTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextP2ArchitectureTests.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000018 /* BSTextP3ReleaseTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextP3ReleaseTests.swift; sourceTree = "<group>"; };
+		A1B2C3D42C00000200000019 /* BSTextPerformanceBenchmarks.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextPerformanceBenchmarks.swift; sourceTree = "<group>"; };
+		A1B2C3D42C0000020000001A /* BSTextPhase1HardeningTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextPhase1HardeningTests.swift; sourceTree = "<group>"; };
+		A1B2C3D42C0000020000001B /* BSTextPhase2And3VerificationTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BSTextPhase2And3VerificationTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -160,6 +182,8 @@
 				32D23F7F2227A3EC005CFC57 /* Component */,
 				A1B2C3D42C00000300000001 /* DSL */,
 				32D23F7A2227A3EC005CFC57 /* String */,
+				A1B2C3D42C00000300000002 /* SwiftUI */,
+				A1B2C3D42C00000300000003 /* Adapters */,
 				32D23F892227A3EC005CFC57 /* Utility */,
 				A1B2C3D42C00000200000010 /* PrivacyInfo.xcprivacy */,
 				32190722217D9E48005E7EAF /* Info.plist */,
@@ -171,9 +195,45 @@
 			isa = PBXGroup;
 			children = (
 				3219072C217D9E49005E7EAF /* BSTextTests.swift */,
+				A1B2C3D42C00000300000004 /* SharedTests */,
 				3219072E217D9E49005E7EAF /* Info.plist */,
 			);
 			path = BSTextTests;
+			sourceTree = "<group>";
+		};
+		A1B2C3D42C00000300000002 /* SwiftUI */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D42C00000200000011 /* BSLabelView.swift */,
+				A1B2C3D42C00000200000012 /* BSTextViewWrapper.swift */,
+			);
+			name = SwiftUI;
+			path = ../../BSText/SwiftUI;
+			sourceTree = "<group>";
+		};
+		A1B2C3D42C00000300000003 /* Adapters */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D42C00000200000013 /* BSTextYYImageLoader.swift */,
+			);
+			name = Adapters;
+			path = ../../BSText/Adapters;
+			sourceTree = "<group>";
+		};
+		A1B2C3D42C00000300000004 /* SharedTests */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D42C00000200000014 /* BSTextDSLAndParsersTests.swift */,
+				A1B2C3D42C00000200000015 /* BSTextModernEcosystemTests.swift */,
+				A1B2C3D42C00000200000016 /* BSTextP0RegressionTests.swift */,
+				A1B2C3D42C00000200000017 /* BSTextP2ArchitectureTests.swift */,
+				A1B2C3D42C00000200000018 /* BSTextP3ReleaseTests.swift */,
+				A1B2C3D42C00000200000019 /* BSTextPerformanceBenchmarks.swift */,
+				A1B2C3D42C0000020000001A /* BSTextPhase1HardeningTests.swift */,
+				A1B2C3D42C0000020000001B /* BSTextPhase2And3VerificationTests.swift */,
+			);
+			name = SharedTests;
+			path = ../../Tests/BSTextTests;
 			sourceTree = "<group>";
 		};
 		32D23F7A2227A3EC005CFC57 /* String */ = {
@@ -405,6 +465,9 @@
 				A1B2C3D42C0000010000000D /* BSTextView+Interaction.swift in Sources */,
 				A1B2C3D42C0000010000000E /* BSTextView+Editing.swift in Sources */,
 				A1B2C3D42C0000010000000F /* BSTextView+TextInput.swift in Sources */,
+				A1B2C3D42C00000100000011 /* BSLabelView.swift in Sources */,
+				A1B2C3D42C00000100000012 /* BSTextViewWrapper.swift in Sources */,
+				A1B2C3D42C00000100000013 /* BSTextYYImageLoader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -413,6 +476,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				3219072D217D9E49005E7EAF /* BSTextTests.swift in Sources */,
+				A1B2C3D42C00000100000014 /* BSTextDSLAndParsersTests.swift in Sources */,
+				A1B2C3D42C00000100000015 /* BSTextModernEcosystemTests.swift in Sources */,
+				A1B2C3D42C00000100000016 /* BSTextP0RegressionTests.swift in Sources */,
+				A1B2C3D42C00000100000017 /* BSTextP2ArchitectureTests.swift in Sources */,
+				A1B2C3D42C00000100000018 /* BSTextP3ReleaseTests.swift in Sources */,
+				A1B2C3D42C00000100000019 /* BSTextPerformanceBenchmarks.swift in Sources */,
+				A1B2C3D42C0000010000001A /* BSTextPhase1HardeningTests.swift in Sources */,
+				A1B2C3D42C0000010000001B /* BSTextPhase2And3VerificationTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

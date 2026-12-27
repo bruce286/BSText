@@ -26,10 +26,11 @@ fileprivate class TextKeyboardViewFrameObserver: NSObject {
             objc_setAssociatedObject(self.keyboardView!, &_TextKeyboardViewFrameObserverKey, nil, objc_AssociationPolicy.OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
         self.keyboardView = keyboardView
-        if keyboardView != nil {
-            addFrameObserver()
+        guard let kbView = keyboardView else {
+            return
         }
-        objc_setAssociatedObject(keyboardView!, &_TextKeyboardViewFrameObserverKey, self, objc_AssociationPolicy.OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        addFrameObserver()
+        objc_setAssociatedObject(kbView, &_TextKeyboardViewFrameObserverKey, self, objc_AssociationPolicy.OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     
     func removeFrameObserver() {
@@ -394,11 +395,13 @@ public class TextKeyboardManager: NSObject {
         _initFrameObserver()
         let beforeValue = info[UIResponder.keyboardFrameBeginUserInfoKey] as? NSValue
         let afterValue = info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue
-        let curveNumber = info[UIResponder.keyboardAnimationCurveUserInfoKey] as! Int
-        let durationNumber = info[UIResponder.keyboardAnimationDurationUserInfoKey] as! Double
+        guard let curveNumber = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.intValue,
+              let durationNumber = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue else {
+            return
+        }
         let before: CGRect = beforeValue?.cgRectValue ?? .zero
         let after: CGRect = afterValue?.cgRectValue ?? .zero
-        let curve: UIView.AnimationCurve = UIView.AnimationCurve(rawValue: curveNumber)!
+        let curve = UIView.AnimationCurve(rawValue: curveNumber) ?? .easeInOut
         let duration = durationNumber
         // ignore zero end frame
         if (after.size.width <= 0) && (after.size.height <= 0) {
@@ -451,8 +454,10 @@ public class TextKeyboardManager: NSObject {
         
         if let window = keyboard?.window {
             observedToFrame = window.convert(keyboard?.frame ?? CGRect.zero, to: nil)
+        } else if let frame = keyboard?.frame {
+            observedToFrame = frame
         } else {
-            observedToFrame = (keyboard?.frame)!
+            return
         }
         hasObservedChange = true
         lastIsNotification = false
@@ -474,6 +479,15 @@ public class TextKeyboardManager: NSObject {
             return
         }
         let trans = TextKeyboardTransition()
+        // to (compute first so initial fromFrame uses actual target x/height)
+        if lastIsNotification || (hasObservedChange && observedToFrame.equalTo(notificationToFrame)) {
+            trans.toFrame = notificationToFrame
+            trans.animationDuration = notificationDuration
+            trans.animationCurve = notificationCurve
+            trans.animationOption = UIView.AnimationOptions(rawValue: UInt(notificationCurve.rawValue << 16))
+        } else {
+            trans.toFrame = observedToFrame
+        }
         // from
         if fromFrame.size.width == 0 && fromFrame.size.height == 0 {
             // first notify
@@ -484,15 +498,6 @@ public class TextKeyboardManager: NSObject {
         }
         trans.fromFrame = fromFrame
         trans.fromVisible = fromVisible
-        // to
-        if lastIsNotification || (hasObservedChange && observedToFrame.equalTo(notificationToFrame)) {
-            trans.toFrame = notificationToFrame
-            trans.animationDuration = notificationDuration
-            trans.animationCurve = notificationCurve
-            trans.animationOption = UIView.AnimationOptions(rawValue: UInt(notificationCurve.rawValue << 16))
-        } else {
-            trans.toFrame = observedToFrame
-        }
         if window != nil && trans.toFrame.size.width > 0 && trans.toFrame.size.height > 0 {
             let rect: CGRect = w.bounds.intersection(trans.toFrame)
             if !rect.isNull && !rect.isEmpty {
@@ -503,7 +508,7 @@ public class TextKeyboardManager: NSObject {
             
             for (_, observer) in observers.objectEnumerator().enumerated() {
                 guard let o = observer as? TextKeyboardObserver else {
-                    return
+                    continue
                 }
                 if o.responds(to: #selector(TextKeyboardObserver.keyboardChanged(with:))) {
                     o.keyboardChanged!(with: trans)
@@ -539,8 +544,8 @@ public class TextKeyboardManager: NSObject {
         }
         if mainWindow == nil {
             // no window ?!
-            if view != nil {
-                view?.convert(rect, from: nil)
+            if let view = view {
+                return view.convert(rect, from: nil)
             } else {
                 return rect
             }

@@ -38,11 +38,10 @@ extension BSTextView {
         if !state.deleteConfirm && range.length == 0 && range.location > 0 {
             var effectiveRange = NSRange(location: 0, length: 0)
             let binding = _innerText.attribute(NSAttributedString.Key(rawValue: TextAttribute.textBindingAttributeName), at: range.location - 1, longestEffectiveRange: &effectiveRange, in: NSRange(location: 0, length: _innerText.length)) as? TextBinding
-            if binding != nil && binding?.deleteConfirm != nil {
+            if let binding = binding, binding.deleteConfirm {
                 state.deleteConfirm = true
                 _inputDelegate?.selectionWillChange(self)
-                _selectedTextRange = TextRange(range: effectiveRange)
-                _selectedTextRange = _correctedTextRange(_selectedTextRange)!
+                _selectedTextRange = _correctedTextRange(TextRange(range: effectiveRange)) ?? TextRange(range: NSRange(location: 0, length: 0))
                 _inputDelegate?.selectionDidChange(self)
                 
                 _updateOuterProperties()
@@ -54,11 +53,11 @@ extension BSTextView {
         state.deleteConfirm = false
         if range.length == 0 {
             let extendRange = _innerLayout?.textRange(byExtending: _selectedTextRange.end, in: UITextLayoutDirection.left, offset: 1)
-            if _isTextRangeValid(extendRange) {
-                range = extendRange!.asRange
+            if _isTextRangeValid(extendRange), let validRange = extendRange {
+                range = validRange.asRange
             }
         }
-        if !NSEqualRanges(_lastTypeRange!, _selectedTextRange.asRange) {
+        if !NSEqualRanges(_lastTypeRange ?? NSRange(location: 0, length: 0), _selectedTextRange.asRange) {
             _saveToUndoStack()
             _resetRedoStack()
         }
@@ -84,7 +83,10 @@ extension BSTextView {
             guard var n = newValue as? TextRange else {
                 return
             }
-            n = _correctedTextRange(n)!
+            guard let corrected = _correctedTextRange(n) else {
+                return
+            }
+            n = corrected
             if _selectedTextRange == n {
                 return
             }
@@ -119,56 +121,58 @@ extension BSTextView {
         _endTouchTracking()
         _hideMenu()
         
+        let existingMarkedRange = _correctedTextRange(_markedTextRange)
+        let replaceRange: NSRange
+        if let existing = existingMarkedRange {
+            replaceRange = existing.asRange
+        } else if let selected = _correctedTextRange(_selectedTextRange) {
+            replaceRange = selected.asRange
+        } else {
+            replaceRange = NSRange(location: min(_selectedTextRange.end.offset, _innerText.length), length: 0)
+        }
+        
         if let d = _outerDelegate {
-            let r = markedTextRange as? TextRange
-            let range = (r != nil) ? r!.asRange : NSRange(location: _selectedTextRange.end.offset, length: 0)
-            
-            if let should = d.textView?(self, shouldChangeTextIn: range, replacementText: markedText), should == false {
+            if let should = d.textView?(self, shouldChangeTextIn: replaceRange, replacementText: markedText), should == false {
                 return
             }
         }
         
-        if !NSEqualRanges(_lastTypeRange!, _selectedTextRange.asRange) {
+        if !NSEqualRanges(_lastTypeRange ?? NSRange(location: 0, length: 0), _selectedTextRange.asRange) {
             _saveToUndoStack()
             _resetRedoStack()
         }
         
         var needApplyHolderAttribute = false
-        if _innerText.length > 0 && (markedTextRange != nil) {
+        if _innerText.length > 0 && existingMarkedRange != nil {
             _updateAttributesHolder()
         } else {
             needApplyHolderAttribute = true
         }
         
-        if _selectedTextRange.asRange.length > 0 {
-            replace(_selectedTextRange, withText: "")
-        }
-        
         _inputDelegate?.textWillChange(self)
         _inputDelegate?.selectionWillChange(self)
         
-        if markedTextRange == nil {
-            markedTextRange = TextRange(range: NSRange(location: _selectedTextRange.end.offset, length: markedText.utf16.count))
-            let subRange = NSRange(location: _selectedTextRange.end.offset, length: 0)
-            _innerText.replaceCharacters(in: subRange, with: markedText)
-            _selectedTextRange = TextRange(range: NSRange(location: _selectedTextRange.start.offset + selectedRange.location, length: selectedRange.length))
-        } else {
-            markedTextRange = _correctedTextRange(markedTextRange as? TextRange)!
-            let subRange = (markedTextRange as! TextRange).asRange
-            _innerText.replaceCharacters(in: subRange, with: markedText)
-            markedTextRange = TextRange(range: NSRange(location: (markedTextRange as! TextRange).start.offset, length: markedText.utf16.count))
-            _selectedTextRange = TextRange(range: NSRange(location: (markedTextRange as! TextRange).start.offset + selectedRange.location, length: selectedRange.length))
-        }
+        let safeLoc = max(0, min(replaceRange.location, _innerText.length))
+        let safeLen = max(0, min(replaceRange.length, _innerText.length - safeLoc))
+        let safeReplaceRange = NSRange(location: safeLoc, length: safeLen)
+        _innerText.replaceCharacters(in: safeReplaceRange, with: markedText)
         
-        _selectedTextRange = _correctedTextRange(_selectedTextRange)!
-        markedTextRange = _correctedTextRange(markedTextRange as? TextRange)
-        if (markedTextRange as! TextRange).asRange.length == 0 {
-            markedTextRange = nil
+        let markedLength = markedText.utf16.count
+        if markedLength == 0 {
+            _markedTextRange = nil
+            _selectedTextRange = _correctedTextRange(TextRange(range: NSRange(location: safeLoc, length: 0))) ?? TextRange(range: NSRange(location: 0, length: 0))
         } else {
-            if needApplyHolderAttribute {
-                _innerText.setAttributes(_typingAttributesHolder.bs_attributes, range: (markedTextRange as! TextRange).asRange)
+            let newMarkedRange = _correctedTextRange(TextRange(range: NSRange(location: safeLoc, length: markedLength)))
+            _markedTextRange = newMarkedRange
+            if let activeMarked = newMarkedRange {
+                if needApplyHolderAttribute {
+                    _innerText.setAttributes(_typingAttributesHolder.bs_attributes, range: activeMarked.asRange)
+                }
+                _innerText.bs_removeDiscontinuousAttributes(in: activeMarked.asRange)
             }
-            _innerText.bs_removeDiscontinuousAttributes(in: (markedTextRange as! TextRange).asRange)
+            let clampedSelLoc = max(0, min(selectedRange.location == NSNotFound ? markedLength : selectedRange.location, markedLength))
+            let clampedSelLen = max(0, min(selectedRange.length, markedLength - clampedSelLoc))
+            _selectedTextRange = _correctedTextRange(TextRange(range: NSRange(location: safeLoc + clampedSelLoc, length: clampedSelLen))) ?? TextRange(range: NSRange(location: 0, length: 0))
         }
         
         _inputDelegate?.selectionDidChange(self)
@@ -187,28 +191,48 @@ extension BSTextView {
     }
     
     public func unmarkText() {
-        markedTextRange = nil
+        let hadMarkedText = (_markedTextRange != nil)
+        _markedTextRange = nil
         _endTouchTracking()
         _hideMenu()
+        if hadMarkedText {
+            _inputDelegate?.textWillChange(self)
+            _inputDelegate?.selectionWillChange(self)
+        }
         if _parseText() {
             state.needUpdate = true
         }
         
         _updateIfNeeded()
+        if hadMarkedText {
+            _inputDelegate?.selectionDidChange(self)
+            _inputDelegate?.textDidChange(self)
+        }
         _updateOuterProperties()
         _updateSelectionView()
         _scrollRangeToVisible(_selectedTextRange)
+        if hadMarkedText {
+            _outerDelegate?.textViewDidChange?(self)
+            NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidChangeNotification), object: self)
+            _lastTypeRange = _selectedTextRange.asRange
+        }
     }
     
     public func replace(_ range: UITextRange, withText text: String) {
         
-        var range = range as! TextRange
+        guard let textRange = range as? TextRange else {
+            return
+        }
+        var range = textRange
         let text = text
         
         if range.asRange.length == 0 && text == "" {
             return
         }
-        range = _correctedTextRange(range)!
+        guard let corrected = _correctedTextRange(range) else {
+            return
+        }
+        range = corrected
         
         if let d = _outerDelegate {
             if let should = d.textView?(self, shouldChangeTextIn: range.asRange, replacementText: text), should == false {
@@ -272,11 +296,12 @@ extension BSTextView {
     
     public func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {
         
-        guard var range = range as? TextRange else {
+        guard var range = range as? TextRange,
+              let corrected = _correctedTextRange(range) else {
             return
         }
-        range = _correctedTextRange(range)!
-        _innerText.bs_set(baseWritingDirection: NSWritingDirection(rawValue: writingDirection.rawValue)!, range: range.asRange)
+        range = corrected
+        _innerText.bs_set(baseWritingDirection: writingDirection, range: range.asRange)
         _commitUpdate()
     }
     
@@ -312,15 +337,19 @@ extension BSTextView {
             idx -= 1
         }
         
-        let attrs = _innerText.bs_attributes(at: idx)
-        let paraStyle = (attrs![NSAttributedString.Key.paragraphStyle]) as! CTParagraphStyle?
-        if paraStyle != nil {
-            let baseWritingDirection = UnsafeMutablePointer<CTWritingDirection>.allocate(capacity: 1)
-            defer {
-                baseWritingDirection.deallocate()
-            }
-            if CTParagraphStyleGetValueForSpecifier(paraStyle!, CTParagraphStyleSpecifier.baseWritingDirection, MemoryLayout<CTWritingDirection>.size, baseWritingDirection) {
-                return NSWritingDirection(rawValue: Int(baseWritingDirection.pointee.rawValue)) ?? .natural
+        guard let attrs = _innerText.bs_attributes(at: idx),
+              let rawStyle = attrs[NSAttributedString.Key.paragraphStyle] else {
+            return .natural
+        }
+        if let nsStyle = rawStyle as? NSParagraphStyle {
+            return nsStyle.baseWritingDirection
+        }
+        let cfStyle = rawStyle as AnyObject
+        if CFGetTypeID(cfStyle) == CTParagraphStyleGetTypeID() {
+            let paraStyle = cfStyle as! CTParagraphStyle
+            var baseWritingDirection = CTWritingDirection.natural
+            if CTParagraphStyleGetValueForSpecifier(paraStyle, .baseWritingDirection, MemoryLayout<CTWritingDirection>.size, &baseWritingDirection) {
+                return NSWritingDirection(rawValue: Int(baseWritingDirection.rawValue)) ?? .natural
             }
         }
         
@@ -340,7 +369,10 @@ extension BSTextView {
             return position
         }
         
-        let location = (position as! TextPosition).offset
+        guard let textPosition = position as? TextPosition else {
+            return nil
+        }
+        let location = textPosition.offset
         var newLocation: Int = location + offset
         if newLocation < 0 || newLocation > _innerText.length {
             return nil
@@ -378,7 +410,7 @@ extension BSTextView {
         }
         
         var newPosition: TextPosition? = forward ? range?.end : range?.start
-        if (newPosition?.offset)! > _innerText.length {
+        if let pos = newPosition, pos.offset > _innerText.length {
             newPosition = TextPosition(offset: _innerText.length, affinity: TextAffinity.backward)
         }
         
@@ -386,10 +418,11 @@ extension BSTextView {
     }
     
     public func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition) -> UITextRange? {
-        guard let p = fromPosition as? TextPosition else {
+        guard let p = fromPosition as? TextPosition,
+              let q = toPosition as? TextPosition else {
             return nil
         }
-        return TextRange(start: p, end: toPosition as! TextPosition)
+        return TextRange(start: p, end: q)
     }
     
     public func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
@@ -397,21 +430,30 @@ extension BSTextView {
     }
     
     public func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int {
-        return (toPosition as! TextPosition).offset - (from as! TextPosition).offset
+        guard let fromPos = from as? TextPosition,
+              let toPos = toPosition as? TextPosition else {
+            return 0
+        }
+        return toPos.offset - fromPos.offset
     }
     
     public func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection) -> UITextPosition? {
-        let nsRange: NSRange? = (range as? TextRange)?.asRange
+        guard let nsRange = (range as? TextRange)?.asRange else {
+            return nil
+        }
         if direction == .left || direction == .up {
-            return TextPosition(offset: (nsRange?.location)!)
+            return TextPosition(offset: nsRange.location)
         } else {
-            return TextPosition(offset: (nsRange?.location ?? 0) + (nsRange?.length ?? 0), affinity: TextAffinity.backward)
+            return TextPosition(offset: nsRange.location + nsRange.length, affinity: TextAffinity.backward)
         }
     }
     
     public func characterRange(byExtending position: UITextPosition, in direction: UITextLayoutDirection) -> UITextRange? {
+        guard let textPos = position as? TextPosition else {
+            return nil
+        }
         _updateIfNeeded()
-        let range: TextRange? = _innerLayout?.textRange(byExtending: (position as! TextPosition), in: direction, offset: 1)
+        let range: TextRange? = _innerLayout?.textRange(byExtending: textPos, in: direction, offset: 1)
         return _correctedTextRange(range)
     }
     
@@ -433,7 +475,10 @@ extension BSTextView {
             return nil
         }
         
-        range = _correctedTextRange(range)!
+        guard let corrected = _correctedTextRange(range) else {
+            return nil
+        }
+        range = corrected
         if pos.compare(range.start) == .orderedAscending {
             pos = range.start
         } else if pos.compare(range.end) == .orderedDescending {
@@ -451,8 +496,14 @@ extension BSTextView {
     }
     
     public func firstRect(for range: UITextRange) -> CGRect {
+        guard let textRange = range as? TextRange else {
+            return .zero
+        }
         _updateIfNeeded()
-        var rect: CGRect = _innerLayout!.firstRect(for: range as! TextRange)
+        guard let layout = _innerLayout else {
+            return .zero
+        }
+        var rect: CGRect = layout.firstRect(for: textRange)
         if rect.isNull {
             rect = CGRect.zero
         }
@@ -460,8 +511,14 @@ extension BSTextView {
     }
     
     public func caretRect(for position: UITextPosition) -> CGRect {
+        guard let textPos = position as? TextPosition else {
+            return .zero
+        }
         _updateIfNeeded()
-        var caretRect: CGRect = _innerLayout!.caretRect(for: position as! TextPosition)
+        guard let layout = _innerLayout else {
+            return .zero
+        }
+        var caretRect: CGRect = layout.caretRect(for: textPos)
         if !caretRect.isNull {
             caretRect = _convertRect(fromLayout: caretRect)
             caretRect = caretRect.standardized
@@ -533,6 +590,7 @@ extension BSTextView {
             if position.offset == _innerText.length || direction == .backward {
                 ofs = ofs - 1
             }
+            ofs = max(0, min(ofs, _innerText.length - 1))
             attrs = _innerText.attributes(at: ofs, effectiveRange: nil)
         }
         return attrs

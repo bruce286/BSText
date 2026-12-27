@@ -109,7 +109,7 @@ public final class BSTextEntityParser: BSTextParsing {
 
     private static let mentionRegex = try? NSRegularExpression(pattern: "(?<![\\w\\p{L}])[＠@][\\w\\p{L}\\-_]+", options: [])
     private static let hashtagRegex = try? NSRegularExpression(pattern: "(?<![\\w\\p{L}])#[\\w\\p{L}\\-_]+#?", options: [])
-    private static let emailRegex = try? NSRegularExpression(pattern: "[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", options: [])
+    private static let emailRegex = try? NSRegularExpression(pattern: "[A-Z0-9a-z._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\\.[A-Za-z]{2,63}", options: [])
     private static let dataDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue | NSTextCheckingResult.CheckingType.phoneNumber.rawValue)
 
     public init(
@@ -130,6 +130,7 @@ public final class BSTextEntityParser: BSTextParsing {
         let fullRange = NSRange(location: 0, length: nsStr.length)
 
         var candidates: [(priority: Int, match: BSTextEntityMatch)] = []
+        var detectedEmailViaDataDetector = false
 
         if options.contains(.url) || options.contains(.phone) || options.contains(.email) {
             Self.dataDetector?.enumerateMatches(in: string, options: [], range: fullRange) { result, _, _ in
@@ -140,6 +141,7 @@ public final class BSTextEntityParser: BSTextParsing {
                 if result.resultType == .link {
                     if let scheme = result.url?.scheme?.lowercased(), scheme == "mailto" {
                         if self.options.contains(.email) {
+                            detectedEmailViaDataDetector = true
                             candidates.append((0, BSTextEntityMatch(kind: .email, value: text, range: r)))
                         }
                     } else if self.options.contains(.url) {
@@ -151,7 +153,7 @@ public final class BSTextEntityParser: BSTextParsing {
             }
         }
 
-        if options.contains(.email) {
+        if options.contains(.email), !detectedEmailViaDataDetector, string.utf8.contains(UInt8(ascii: "@")) {
             Self.emailRegex?.enumerateMatches(in: string, options: [], range: fullRange) { result, _, _ in
                 guard let r = result?.range, r.location != NSNotFound, r.length > 0 else { return }
                 candidates.append((0, BSTextEntityMatch(kind: .email, value: nsStr.substring(with: r), range: r)))
@@ -182,12 +184,27 @@ public final class BSTextEntityParser: BSTextParsing {
         }
 
         var accepted = [BSTextEntityMatch]()
+        accepted.reserveCapacity(candidates.count)
+        var acceptedIntervals: [(start: Int, end: Int)] = []
+        acceptedIntervals.reserveCapacity(candidates.count)
         for candidate in candidates {
             let r = candidate.match.range
-            let overlaps = accepted.contains { NSIntersectionRange($0.range, r).length > 0 }
-            if !overlaps {
-                accepted.append(candidate.match)
+            let rStart = r.location
+            let rEnd = rStart + r.length
+            var lo = 0
+            var hi = acceptedIntervals.count
+            while lo < hi {
+                let mid = (lo + hi) >> 1
+                if acceptedIntervals[mid].start < rStart {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
             }
+            if lo > 0 && acceptedIntervals[lo - 1].end > rStart { continue }
+            if lo < acceptedIntervals.count && acceptedIntervals[lo].start < rEnd { continue }
+            acceptedIntervals.insert((rStart, rEnd), at: lo)
+            accepted.append(candidate.match)
         }
 
         return accepted.sorted { $0.range.location < $1.range.location }

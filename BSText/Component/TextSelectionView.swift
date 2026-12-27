@@ -154,9 +154,9 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
         willSet {
             if caretBlinks != newValue {
                 caretView.alpha = 1
-                NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(self._startBlinks), object: nil)
-                if newValue {
-                    perform(#selector(self._startBlinks), with: nil, afterDelay: kBlinkFirstDelay)
+                _cancelPendingBlinkStart()
+                if newValue && !UIAccessibility.isReduceMotionEnabled {
+                    _scheduleBlinkStart()
                 } else {
                     caretTimer?.invalidate()
                     caretTimer = nil
@@ -170,9 +170,9 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
         didSet {
             caretView.isHidden = !caretVisible
             caretView.alpha = 1
-            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(self._startBlinks), object: nil)
-            if caretBlinks {
-                perform(#selector(self._startBlinks), with: nil, afterDelay: kBlinkFirstDelay)
+            _cancelPendingBlinkStart()
+            if caretBlinks && !UIAccessibility.isReduceMotionEnabled {
+                _scheduleBlinkStart()
             }
         }
     }
@@ -242,6 +242,7 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
     @objc public private(set) var endGrabber = SelectionGrabber()
     
     private nonisolated(unsafe) var caretTimer: Timer?
+    private nonisolated(unsafe) var blinkStartWorkItem: DispatchWorkItem?
     private lazy var markViews: [UIView] = []
     
     override init(frame: CGRect) {
@@ -264,12 +265,29 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
     }
     
     deinit {
+        blinkStartWorkItem?.cancel()
         caretTimer?.invalidate()
     }
     
+    private func _cancelPendingBlinkStart() {
+        blinkStartWorkItem?.cancel()
+        blinkStartWorkItem = nil
+    }
+    
+    private func _scheduleBlinkStart() {
+        _cancelPendingBlinkStart()
+        let item = DispatchWorkItem { [weak self] in
+            self?._startBlinks()
+        }
+        blinkStartWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + kBlinkFirstDelay, execute: item)
+    }
+    
     @objc func _startBlinks() {
+        blinkStartWorkItem = nil
         caretTimer?.invalidate()
-        if caretVisible {
+        caretTimer = nil
+        if caretVisible && !UIAccessibility.isReduceMotionEnabled {
             caretTimer = Timer.bs_scheduledTimer(with: kBlinkDuration, target: self, selector: #selector(self._doBlink), userInfo: nil, repeats: true)
             RunLoop.current.add(caretTimer!, forMode: .default)
         } else {
@@ -278,6 +296,10 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
     }
     
     @objc func _doBlink() {
+        guard !UIAccessibility.isReduceMotionEnabled else {
+            caretView.alpha = 1
+            return
+        }
         UIView.animate(withDuration: kBlinkFadeDuration, delay: 0, options: .curveEaseInOut, animations: {
             if self.caretView.alpha == 1 {
                 self.caretView.alpha = 0

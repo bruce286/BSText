@@ -16,7 +16,7 @@ Pod::Spec.new do |spec|
 
   spec.subspec 'Core' do |core|
     core.source_files = 'BSText/*.swift', 'BSText/Component/*.swift', 'BSText/String/*.swift', 'BSText/Utility/*.swift', 'BSText/DSL/*.swift', 'BSText/*.h'
-    core.frameworks   = 'UIKit', 'CoreText', 'CoreGraphics', 'ImageIO', 'Accelerate', 'CoreImage', 'QuartzCore'
+    core.frameworks   = 'UIKit', 'CoreText', 'CoreGraphics', 'ImageIO', 'QuartzCore'
     core.resource_bundles = {
       'BSTextPrivacy' => ['BSText/PrivacyInfo.xcprivacy']
     }

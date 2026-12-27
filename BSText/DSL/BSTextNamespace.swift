@@ -68,7 +68,15 @@ public extension NSAttributedString.Key {
     static let bsGlyphTransform = NSAttributedString.Key(rawValue: TextAttribute.textGlyphTransformAttributeName)
 }
 
-// MARK: - Composable Line Style Options
+// MARK: - Orthogonal Line Style Components & Options
+
+public enum BSTextLineThickness: Int, Sendable, Hashable {
+    case none = 0x00, single = 0x01, thick = 0x02, double = 0x09
+}
+
+public enum BSTextLinePattern: Int, Sendable, Hashable {
+    case solid = 0x000, dot = 0x100, dash = 0x200, dashDot = 0x300, dashDotDot = 0x400, circleDot = 0x900
+}
 
 /// Swift OptionSet matching the bitmask semantics of `TextLineStyle`.
 public struct BSTextLineStyleOptions: OptionSet, Hashable, Sendable {
@@ -76,6 +84,18 @@ public struct BSTextLineStyleOptions: OptionSet, Hashable, Sendable {
 
     public init(rawValue: Int) {
         self.rawValue = rawValue
+    }
+
+    public init(thickness: BSTextLineThickness, pattern: BSTextLinePattern = .solid) {
+        self.init(rawValue: thickness.rawValue | pattern.rawValue)
+    }
+
+    public var thickness: BSTextLineThickness {
+        return BSTextLineThickness(rawValue: rawValue & 0xff) ?? .none
+    }
+
+    public var pattern: BSTextLinePattern {
+        return BSTextLinePattern(rawValue: rawValue & 0xf00) ?? .solid
     }
 
     public static let single = BSTextLineStyleOptions(rawValue: TextLineStyle.single.rawValue)

@@ -59,23 +59,67 @@ public struct BSTextContainerSnapshot: Hashable, Sendable {
         self.contentSizeCategory = contentSizeCategory.rawValue
         self.truncationTokenKey = container.truncationToken?.hashValue ?? 0
     }
+
+    public static func == (lhs: BSTextContainerSnapshot, rhs: BSTextContainerSnapshot) -> Bool {
+        return lhs.width == rhs.width
+            && lhs.height == rhs.height
+            && lhs.insetTop == rhs.insetTop
+            && lhs.insetLeft == rhs.insetLeft
+            && lhs.insetBottom == rhs.insetBottom
+            && lhs.insetRight == rhs.insetRight
+            && lhs.maximumNumberOfRows == rhs.maximumNumberOfRows
+            && lhs.truncationType == rhs.truncationType
+            && lhs.isVerticalForm == rhs.isVerticalForm
+            && lhs.pathFillEvenOdd == rhs.pathFillEvenOdd
+            && lhs.displayScale == rhs.displayScale
+            && lhs.layoutDirection == rhs.layoutDirection
+            && lhs.contentSizeCategory == rhs.contentSizeCategory
+            && lhs.truncationTokenKey == rhs.truncationTokenKey
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(width)
+        hasher.combine(height)
+        hasher.combine(insetTop)
+        hasher.combine(insetLeft)
+        hasher.combine(insetBottom)
+        hasher.combine(insetRight)
+        hasher.combine(maximumNumberOfRows)
+        hasher.combine(truncationType)
+        hasher.combine(isVerticalForm)
+        hasher.combine(pathFillEvenOdd)
+        hasher.combine(displayScale)
+        // Intentionally omit `userInterfaceStyle`: dynamic colors resolve at draw time without altering metrics.
+        hasher.combine(layoutDirection)
+        hasher.combine(contentSizeCategory)
+        hasher.combine(truncationTokenKey)
+    }
 }
 
 private final class LayoutCacheKey: NSObject {
     let text: NSAttributedString
     let range: NSRange
+    let truncationToken: NSAttributedString?
     let snapshot: BSTextContainerSnapshot
     private let computedHash: Int
 
-    init(text: NSAttributedString, range: NSRange, snapshot: BSTextContainerSnapshot) {
+    init(
+        text: NSAttributedString,
+        range: NSRange,
+        truncationToken: NSAttributedString?,
+        snapshot: BSTextContainerSnapshot
+    ) {
         self.text = text
         self.range = range
+        self.truncationToken = (truncationToken?.copy() as? NSAttributedString) ?? truncationToken
         self.snapshot = snapshot
         var hasher = Hasher()
         hasher.combine(text.length)
         hasher.combine(range.location)
         hasher.combine(range.length)
         hasher.combine(text.string)
+        hasher.combine(self.truncationToken?.length ?? 0)
+        hasher.combine(self.truncationToken?.string ?? "")
         hasher.combine(snapshot)
         self.computedHash = hasher.finalize()
         super.init()
@@ -86,9 +130,19 @@ private final class LayoutCacheKey: NSObject {
     override func isEqual(_ object: Any?) -> Bool {
         guard let other = object as? LayoutCacheKey else { return false }
         if self === other { return true }
+        let tokensEqual: Bool
+        switch (truncationToken, other.truncationToken) {
+        case (nil, nil):
+            tokensEqual = true
+        case let (lhs?, rhs?):
+            tokensEqual = lhs.isEqual(to: rhs)
+        default:
+            tokensEqual = false
+        }
         return computedHash == other.computedHash
             && range == other.range
             && snapshot == other.snapshot
+            && tokensEqual
             && text.isEqual(to: other.text)
     }
 }
@@ -152,29 +206,49 @@ public final class BSTextLayoutCache: @unchecked Sendable {
         guard container.linePositionModifier == nil else { return false }
 
         let safeRange = range.length > 0 ? range : NSRange(location: 0, length: text.length)
-        guard safeRange.location >= 0, safeRange.location + safeRange.length <= text.length else {
+        guard safeRange.location >= 0,
+              safeRange.length >= 0,
+              safeRange.location <= text.length,
+              safeRange.length <= text.length - safeRange.location else {
             return false
         }
 
-        // Exclude layouts containing UIView/CALayer attachments or highlight closures.
-        var eligible = true
-        text.enumerateAttributes(in: safeRange, options: []) { attrs, _, stop in
-            if let attachment = attrs[.bsAttachment] as? TextAttachment {
-                if attachment.content is UIView || attachment.content is CALayer {
-                    eligible = false
-                    stop.pointee = true
-                    return
+        let isSlice = safeRange.location != 0 || safeRange.length != text.length
+        if isSlice && text.length > maxCharacterLength {
+            return false
+        }
+
+        func containsUnsafeAttributes(_ attributed: NSAttributedString, in scanRange: NSRange) -> Bool {
+            var unsafe = false
+            attributed.enumerateAttributes(in: scanRange, options: []) { attrs, _, stop in
+                if let attachment = attrs[.bsAttachment] as? TextAttachment {
+                    if attachment.content is UIView || attachment.content is CALayer {
+                        unsafe = true
+                        stop.pointee = true
+                        return
+                    }
+                }
+                if let highlight = attrs[.bsHighlight] as? TextHighlight {
+                    if highlight.tapAction != nil || highlight.longPressAction != nil {
+                        unsafe = true
+                        stop.pointee = true
+                        return
+                    }
                 }
             }
-            if let highlight = attrs[.bsHighlight] as? TextHighlight {
-                if highlight.tapAction != nil || highlight.longPressAction != nil {
-                    eligible = false
-                    stop.pointee = true
-                    return
-                }
+            return unsafe
+        }
+
+        // Exclude layouts containing UIView/CALayer attachments or highlight closures.
+        if containsUnsafeAttributes(text, in: safeRange) {
+            return false
+        }
+        if let token = container.truncationToken, token.length > 0 {
+            if containsUnsafeAttributes(token, in: NSRange(location: 0, length: token.length)) {
+                return false
             }
         }
-        return eligible
+        return true
     }
 
     /// Returns a cached `TextLayout` if eligible and present, otherwise computes and stores it safely.
@@ -192,7 +266,16 @@ public final class BSTextLayoutCache: @unchecked Sendable {
             return TextLayout(container: container, text: text, range: resolvedRange)
         }
 
-        let immutableText = (text.copy() as? NSAttributedString) ?? text
+        let cacheText: NSAttributedString
+        let cacheRange: NSRange
+        if resolvedRange.location == 0 && resolvedRange.length > 0 && resolvedRange.length < text.length {
+            let prefix = text.attributedSubstring(from: resolvedRange)
+            cacheText = (prefix.copy() as? NSAttributedString) ?? prefix
+            cacheRange = NSRange(location: 0, length: cacheText.length)
+        } else {
+            cacheText = (text.copy() as? NSAttributedString) ?? text
+            cacheRange = resolvedRange
+        }
         let snapshot = BSTextContainerSnapshot(
             container: container,
             displayScale: displayScale,
@@ -200,15 +283,20 @@ public final class BSTextLayoutCache: @unchecked Sendable {
             layoutDirection: layoutDirection,
             contentSizeCategory: contentSizeCategory
         )
-        let key = LayoutCacheKey(text: immutableText, range: resolvedRange, snapshot: snapshot)
+        let key = LayoutCacheKey(
+            text: cacheText,
+            range: cacheRange,
+            truncationToken: container.truncationToken,
+            snapshot: snapshot
+        )
         if let cached = cache.object(forKey: key) {
             return cached
         }
 
-        guard let created = TextLayout(container: container, text: immutableText, range: resolvedRange) else {
+        guard let created = TextLayout(container: container, text: cacheText, range: cacheRange) else {
             return nil
         }
-        let cost = max(1, resolvedRange.length + created.lines.count * 16)
+        let cost = max(1, cacheRange.length + created.lines.count * 16)
         cache.setObject(created, forKey: key, cost: cost)
         return created
     }

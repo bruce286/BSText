@@ -97,8 +97,8 @@ extension BSTextView {
             selectedRange = _trackingRange!
         }
         
-        if _markedTextRange != nil {
-            var rects = _innerLayout?.selectionRectsWithoutStartAndEnd(for: _markedTextRange!)
+        if let markedRange = _markedTextRange {
+            var rects = _innerLayout?.selectionRectsWithoutStartAndEnd(for: markedRange)
             if let aRects = rects {
                 allRects.append(contentsOf: aRects)
             }
@@ -236,11 +236,11 @@ extension BSTextView {
         
         if var newPos = _innerLayout?.closestPosition(to: trackingPoint) {
             newPos = _correctedTextPosition(newPos)!
-            if _markedTextRange != nil {
-                if newPos.compare(_markedTextRange!.start) == .orderedAscending {
-                    newPos = _markedTextRange!.start
-                } else if newPos.compare(_markedTextRange!.end) == .orderedDescending {
-                    newPos = _markedTextRange!.end
+            if let markedRange = _markedTextRange {
+                if newPos.compare(markedRange.start) == .orderedAscending {
+                    newPos = markedRange.start
+                } else if newPos.compare(markedRange.end) == .orderedDescending {
+                    newPos = markedRange.end
                 }
             }
             _trackingRange = TextRange.range(with: NSRange(location: newPos.offset, length: 0), affinity: newPos.affinity)
@@ -474,7 +474,9 @@ extension BSTextView {
                     if let existing = strongSelf._editMenuInteractionStorage as? UIEditMenuInteraction {
                         interaction = existing
                     } else {
-                        interaction = UIEditMenuInteraction(delegate: nil)
+                        let menuDelegate = BSTextEditMenuInteractionDelegate(textView: strongSelf)
+                        interaction = UIEditMenuInteraction(delegate: menuDelegate)
+                        objc_setAssociatedObject(interaction, &kBSTextEditMenuDelegateKey, menuDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
                         strongSelf._selectionView.addInteraction(interaction)
                         strongSelf._editMenuInteractionStorage = interaction
                     }
@@ -1166,8 +1168,8 @@ extension BSTextView {
     /// Visible size based on bounds and insets
     internal func _getVisibleSize() -> CGSize {
         var visibleSize: CGSize = bounds.size
-        visibleSize.width -= contentInset.left - contentInset.right
-        visibleSize.height -= contentInset.top - contentInset.bottom
+        visibleSize.width -= contentInset.left + contentInset.right
+        visibleSize.height -= contentInset.top + contentInset.bottom
         if visibleSize.width < 0 {
             visibleSize.width = 0
         }
@@ -1353,22 +1355,22 @@ extension BSTextView {
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         _effectWindow?.hide(selectionDot: _selectionView)
         
-        _outerDelegate?.scrollViewDidScroll?(scrollView)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewDidScroll?(scrollView)
     }
     
     public func scrollViewDidZoom(_ scrollView: UIScrollView) {
         
-        _outerDelegate?.scrollViewDidZoom?(scrollView)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewDidZoom?(scrollView)
     }
     
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         
-        _outerDelegate?.scrollViewWillBeginDragging?(scrollView)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewWillBeginDragging?(scrollView)
     }
     
     public func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
         
-        _outerDelegate?.scrollViewWillEndDragging?(scrollView, withVelocity: velocity, targetContentOffset: targetContentOffset)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewWillEndDragging?(scrollView, withVelocity: velocity, targetContentOffset: targetContentOffset)
     }
     
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -1376,48 +1378,48 @@ extension BSTextView {
             _effectWindow?.show(selectionDot: _selectionView)
         }
         
-        _outerDelegate?.scrollViewDidEndDragging?(scrollView, willDecelerate: decelerate)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewDidEndDragging?(scrollView, willDecelerate: decelerate)
     }
     
     public func scrollViewWillBeginDecelerating(_ scrollView: UIScrollView) {
         
-        _outerDelegate?.scrollViewWillBeginDecelerating?(scrollView)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewWillBeginDecelerating?(scrollView)
     }
     
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         _effectWindow?.show(selectionDot: _selectionView)
         
-        _outerDelegate?.scrollViewDidEndDecelerating?(scrollView)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewDidEndDecelerating?(scrollView)
     }
     
     public func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         
-        _outerDelegate?.scrollViewDidEndScrollingAnimation?(scrollView)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewDidEndScrollingAnimation?(scrollView)
     }
     
     public func viewForZooming(in scrollView: UIScrollView) -> UIView? {
         
-        return _outerDelegate?.viewForZooming?(in: scrollView)
+        return (_outerDelegate ?? _scrollDelegate)?.viewForZooming?(in: scrollView)
     }
     
     public func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         
-        _outerDelegate?.scrollViewWillBeginZooming?(scrollView, with: view)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewWillBeginZooming?(scrollView, with: view)
     }
     
     public func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         
-        _outerDelegate?.scrollViewDidEndZooming?(scrollView, with: view, atScale: scale)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewDidEndZooming?(scrollView, with: view, atScale: scale)
     }
     
     public func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
         
-        return _outerDelegate?.scrollViewShouldScrollToTop?(scrollView) ?? true
+        return (_outerDelegate ?? _scrollDelegate)?.scrollViewShouldScrollToTop?(scrollView) ?? true
     }
     
     public func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
         
-        _outerDelegate?.scrollViewDidScrollToTop?(scrollView)
+        (_outerDelegate ?? _scrollDelegate)?.scrollViewDidScrollToTop?(scrollView)
     }
     
     // MARK: - @protocol TextKeyboardObserver
@@ -1426,4 +1428,26 @@ extension BSTextView {
         _keyboardChanged()
     }
     
+}
+
+@MainActor
+private var kBSTextEditMenuDelegateKey: UInt8 = 0
+
+@available(iOS 16.0, *)
+@MainActor
+fileprivate final class BSTextEditMenuInteractionDelegate: NSObject, UIEditMenuInteractionDelegate {
+    weak var textView: BSTextView?
+
+    init(textView: BSTextView) {
+        self.textView = textView
+        super.init()
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        willDismissMenuFor configuration: UIEditMenuConfiguration,
+        animator: UIEditMenuInteractionAnimating
+    ) {
+        textView?.state.showingMenu = false
+    }
 }

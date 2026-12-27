@@ -8,6 +8,8 @@
 
 import UIKit
 
+internal let BSTextAttachmentIndexAttributeName = "BSTextAttachmentIndex"
+
 /**
  A range in CTRun, used for vertical form.
  */
@@ -146,12 +148,18 @@ public class TextLine: NSObject, @unchecked Sendable {
     
     ///< CGRect(NSValue)
     @objc public private(set) var attachmentRects: [NSValue]?
+
+    internal var attachmentTable: [TextAttachment]?
     
     
     @objc(lineWithCTLine:position:vertical:)
     public class func lineWith(ctLine: CTLine, position: CGPoint, vertical isVertical: Bool) -> TextLine {
-        
+        return lineWith(ctLine: ctLine, position: position, vertical: isVertical, attachments: nil)
+    }
+
+    internal class func lineWith(ctLine: CTLine, position: CGPoint, vertical isVertical: Bool, attachments: [TextAttachment]?) -> TextLine {
         let line = TextLine()
+        line.attachmentTable = attachments
         line.position = position
         line.vertical = isVertical
         line.ctLine = ctLine
@@ -194,8 +202,16 @@ public class TextLine: NSObject, @unchecked Sendable {
                 continue
             }
             let attrs = CTRunGetAttributes(run) as? [AnyHashable : Any]
-            
-            if let attachment = attrs?[TextAttribute.textAttachmentAttributeName] as? TextAttachment {
+            var resolvedAttachment = attrs?[TextAttribute.textAttachmentAttributeName] as? TextAttachment
+            if resolvedAttachment == nil,
+               let indexNum = attrs?[BSTextAttachmentIndexAttributeName] as? NSNumber,
+               let table = attachmentTable {
+                let idx = indexNum.intValue
+                if idx >= 0 && idx < table.count {
+                    resolvedAttachment = table[idx]
+                }
+            }
+            if let attachment = resolvedAttachment {
                 var runPosition = CGPoint.zero
                 CTRunGetPositions(run, CFRangeMake(0, 1), &runPosition)
                 var ascent: CGFloat = 0

@@ -79,7 +79,10 @@ public enum TextMoveDirection : UInt {
 open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollViewDelegate, TextDebugTarget, TextKeyboardObserver, NSSecureCoding {
     
     public lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
-    public var markedTextRange: UITextRange?
+    public var markedTextRange: UITextRange? {
+        get { return _markedTextRange }
+        set { _markedTextRange = newValue as? TextRange }
+    }
     
     @objc public static let textViewTextDidBeginEditingNotification = "TextViewTextDidBeginEditing"
     @objc public static let textViewTextDidChangeNotification = "TextViewTextDidChange"
@@ -91,10 +94,16 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     ///*****************************************************************************
     @objc open weak override var delegate: UIScrollViewDelegate? {
         set {
-            _outerDelegate = newValue as? TextViewDelegate
+            if let textDelegate = newValue as? TextViewDelegate {
+                _outerDelegate = textDelegate
+                _scrollDelegate = nil
+            } else {
+                _outerDelegate = nil
+                _scrollDelegate = newValue
+            }
         }
         get {
-            return _outerDelegate
+            return _outerDelegate ?? _scrollDelegate
         }
     }
     
@@ -116,6 +125,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             }
             _setText(newValue)
             
+            _unscaledTextForDynamicType = nil
             state.selectedWithoutEdit = false
             state.deleteConfirm = false
             _endTouchTracking()
@@ -141,9 +151,13 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             }
             _setFont(newValue)
             
+            _unscaledTextForDynamicType = nil
             state.typingAttributesOnce = false
             _typingAttributesHolder.bs_font = newValue
             _innerText.bs_font = newValue
+            if adjustsFontForContentSizeCategory && _innerText.length > 0 {
+                _applyDynamicTypeScalingIfNeeded()
+            }
             _resetUndoAndRedoStack()
             _commitUpdate()
         }
@@ -322,6 +336,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
                 return
             }
             _setAttributedText(newValue)
+            _unscaledTextForDynamicType = nil
             state.typingAttributesOnce = false
             
             let text = _attributedText.mutableCopy() as? NSMutableAttributedString
@@ -607,13 +622,14 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
      The text line position modifier used to modify the lines' position in layout.
      See `TextLinePositionModifier` protocol for more information.
      */
-    @objc public weak var linePositionModifier: TextLinePositionModifier? {
+    @objc public var linePositionModifier: TextLinePositionModifier? {
         set {
             if _linePositionModifier === newValue || _linePositionModifier?.isEqual(newValue) ?? false {
                 return
             }
-            _setLinePositionModifier(newValue)
-            _innerContainer.linePositionModifier = newValue
+            let copied = newValue?.copy() as? TextLinePositionModifier
+            _setLinePositionModifier(copied)
+            _innerContainer.linePositionModifier = copied
             _commitUpdate()
         }
         get {
@@ -839,6 +855,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     internal var _markedTextRange: TextRange?
     
     internal weak var _outerDelegate: TextViewDelegate?
+    internal weak var _scrollDelegate: UIScrollViewDelegate?
     
     internal var _placeHolderView = UIImageView()
     
@@ -1032,12 +1049,64 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         didChangeValue(forKey: "textParser")
     }
     
+    internal var _unscaledTextForDynamicType: NSAttributedString?
+    
+    /// When true, `BSTextView` scales fonts dynamically when the user's preferred content size category changes.
+    /// Defaults to `false` to preserve existing layouts.
+    @objc open var adjustsFontForContentSizeCategory: Bool = false {
+        didSet {
+            guard adjustsFontForContentSizeCategory != oldValue else { return }
+            if adjustsFontForContentSizeCategory {
+                _applyDynamicTypeScalingIfNeeded()
+            } else if let original = _unscaledTextForDynamicType {
+                _innerText = (original.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: original)
+                _unscaledTextForDynamicType = nil
+                _updateOuterProperties()
+            }
+            _commitUpdate()
+        }
+    }
+    
+    internal func _applyDynamicTypeScalingIfNeeded() {
+        guard adjustsFontForContentSizeCategory else { return }
+        guard _markedTextRange == nil else { return }
+        if _unscaledTextForDynamicType == nil, _innerText.length > 0 {
+            _unscaledTextForDynamicType = _innerText.copy() as? NSAttributedString
+        }
+        guard let source = _unscaledTextForDynamicType, source.length > 0 else { return }
+        let scaled = NSMutableAttributedString(attributedString: source)
+        let fullRange = NSRange(location: 0, length: scaled.length)
+        scaled.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
+            guard let font = value as? UIFont else { return }
+            let scaledFont: UIFont
+            if let textStyle = font.fontDescriptor.object(forKey: .textStyle) as? UIFont.TextStyle {
+                let preferred = UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traitCollection)
+                let symbolicTraits = font.fontDescriptor.symbolicTraits
+                if !symbolicTraits.isEmpty, let styledDescriptor = preferred.fontDescriptor.withSymbolicTraits(symbolicTraits) {
+                    scaledFont = UIFont(descriptor: styledDescriptor, size: preferred.pointSize)
+                } else {
+                    scaledFont = preferred
+                }
+            } else {
+                let baseFont = UIFont(descriptor: font.fontDescriptor, size: font.pointSize)
+                scaledFont = UIFontMetrics.default.scaledFont(for: baseFont, compatibleWith: traitCollection)
+            }
+            scaled.addAttribute(.font, value: scaledFont, range: range)
+        }
+        _innerText = scaled
+        _updateOuterProperties()
+    }
+    
     internal func _setAttributedText(_ attributedText: NSAttributedString?) {
-        if _attributedText == attributedText {
+        if let incoming = attributedText {
+            if _attributedText.isEqual(to: incoming) {
+                return
+            }
+        } else if _attributedText.length == 0 {
             return
         }
         willChangeValue(forKey: "attributedText")
-        _attributedText = attributedText ?? NSMutableAttributedString()
+        _attributedText = (attributedText?.copy() as? NSAttributedString) ?? NSAttributedString()
         didChangeValue(forKey: "attributedText")
     }
     
@@ -1147,6 +1216,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         TextDebugOption.add(self)
         
         _updateInnerContainerSize()
+        _containerView.layer.contentsScale = TextUtilities.resolvedDisplayScale(for: self)
         _update()
         
         NotificationCenter.default.addObserver(self, selector: #selector(self._pasteboardChanged), name: UIPasteboard.changedNotification, object: nil)
@@ -1156,6 +1226,15 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (textView: BSTextView, _) in
                 textView._containerView.setNeedsDisplay()
                 textView._placeHolderView.setNeedsDisplay()
+            }
+            registerForTraitChanges([UITraitDisplayScale.self]) { (textView: BSTextView, _) in
+                textView._containerView.layer.contentsScale = TextUtilities.resolvedDisplayScale(for: textView)
+                textView._containerView.setNeedsDisplay()
+            }
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (textView: BSTextView, _) in
+                guard textView.adjustsFontForContentSizeCategory else { return }
+                textView._applyDynamicTypeScalingIfNeeded()
+                textView._commitUpdate()
             }
         }
         
@@ -1247,13 +1326,70 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         TextEffectWindow.window(for: window?.windowScene) ?? TextEffectWindow.shared
     }
 
+    open override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            _containerView.layer.contentsScale = TextUtilities.resolvedDisplayScale(for: self)
+        }
+    }
+
     open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         guard #unavailable(iOS 17.0) else { return }
         guard let previous = previousTraitCollection else { return }
+        if traitCollection.displayScale != previous.displayScale {
+            _containerView.layer.contentsScale = TextUtilities.resolvedDisplayScale(for: self)
+            _containerView.setNeedsDisplay()
+        }
         if traitCollection.hasDifferentColorAppearance(comparedTo: previous) {
             _containerView.setNeedsDisplay()
             _placeHolderView.setNeedsDisplay()
+        }
+        if adjustsFontForContentSizeCategory && traitCollection.preferredContentSizeCategory != previous.preferredContentSizeCategory {
+            _applyDynamicTypeScalingIfNeeded()
+            _commitUpdate()
+        }
+    }
+    
+    open override var accessibilityValue: String? {
+        get { return _text }
+        set { super.accessibilityValue = newValue }
+    }
+    
+    open override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get {
+            let sourceText = _delectedText ?? _innerText
+            guard sourceText.length > 0 else { return super.accessibilityCustomActions }
+            var actions = super.accessibilityCustomActions ?? []
+            let fullRange = NSRange(location: 0, length: sourceText.length)
+            sourceText.enumerateAttribute(.bsHighlight, in: fullRange, options: []) { [weak self] value, range, _ in
+                guard let self = self,
+                      let highlight = value as? TextHighlight else {
+                    return
+                }
+                let rawTitle = (sourceText.string as NSString).substring(with: range)
+                    .replacingOccurrences(of: "\u{FFFC}", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallbackTitle = (highlight.userInfo?["accessibilityLabel"] as? String) ?? ""
+                let title = !rawTitle.isEmpty ? rawTitle : fallbackTitle
+                guard !title.isEmpty else { return }
+                let custom = UIAccessibilityCustomAction(name: title) { [weak self] _ in
+                    guard let self = self else { return false }
+                    let rawRect = self._innerLayout?.rect(for: TextRange(range: range)) ?? self.bounds
+                    let rect = self._innerLayout != nil ? self._convertRect(fromLayout: rawRect) : rawRect
+                    if let tapAction = highlight.tapAction {
+                        tapAction(self, self._innerText, range, rect)
+                    } else {
+                        self._outerDelegate?.textView?(self, didTap: highlight, in: range, rect: rect)
+                    }
+                    return true
+                }
+                actions.append(custom)
+            }
+            return actions.isEmpty ? nil : actions
+        }
+        set {
+            super.accessibilityCustomActions = newValue
         }
     }
 
@@ -1924,7 +2060,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         _showMenu()
     }
     
-    func _define(_ sender: Any?) {
+    @objc func _define(_ sender: Any?) {
         _hideMenu()
         
         guard let string = _innerText.bs_plainText(for: _selectedTextRange.asRange), string != "" else {
@@ -1960,27 +2096,45 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     // MARK: - @protocol NSCoding
     
     required public init?(coder aDecoder: NSCoder) {
-        super.init(coder: aDecoder)
+        if aDecoder.requiresSecureCoding && aDecoder.decodeBool(forKey: "bs_secureEncoded") {
+            let decodedFrame = aDecoder.decodeCGRect(forKey: "bs_frame")
+            super.init(frame: decodedFrame)
+            let decodedBounds = aDecoder.decodeCGRect(forKey: "bs_bounds")
+            if !decodedBounds.isEmpty && !decodedBounds.equalTo(bounds) {
+                bounds = decodedBounds
+            }
+        } else {
+            super.init(coder: aDecoder)
+        }
         _initTextView()
-        attributedText = aDecoder.decodeObject(forKey: "attributedText") as? NSAttributedString
-        if let decode = (aDecoder.decodeObject(forKey: "selectedRange") as? NSValue)?.rangeValue {
+        attributedText = aDecoder.decodeObject(of: TextUnarchiver.allowedClassesSnapshot(), forKey: "attributedText") as? NSAttributedString
+        if let decode = aDecoder.decodeObject(of: NSValue.self, forKey: "selectedRange")?.rangeValue {
             selectedRange = decode
         }
         textVerticalAlignment = TextVerticalAlignment(rawValue: aDecoder.decodeInteger(forKey: "textVerticalAlignment")) ?? .top
-        dataDetectorTypes = UIDataDetectorTypes(rawValue: UInt(aDecoder.decodeInteger(forKey: "dataDetectorTypes")))
+        dataDetectorTypes = UIDataDetectorTypes(rawValue: UInt(bitPattern: aDecoder.decodeInteger(forKey: "dataDetectorTypes")))
         textContainerInset = aDecoder.decodeUIEdgeInsets(forKey: "textContainerInset")
-        if let decode = aDecoder.decodeObject(forKey: "exclusionPaths") as? [UIBezierPath] {
+        if let decode = aDecoder.decodeObject(of: [NSArray.self, UIBezierPath.self], forKey: "exclusionPaths") as? [UIBezierPath] {
             exclusionPaths = decode
         }
         isVerticalForm = aDecoder.decodeBool(forKey: "isVerticalForm")
     }
     
     open override func encode(with aCoder: NSCoder) {
-        super.encode(with: aCoder)
+        if aCoder.requiresSecureCoding {
+            // Skip UIScrollView/UIView super.encode(with:) to avoid archiving internal
+            // UIImageView subviews (_placeHolderView / scroll indicators), which do not
+            // conform to NSSecureCoding.
+            aCoder.encode(true, forKey: "bs_secureEncoded")
+            aCoder.encode(frame, forKey: "bs_frame")
+            aCoder.encode(bounds, forKey: "bs_bounds")
+        } else {
+            super.encode(with: aCoder)
+        }
         aCoder.encode(attributedText, forKey: "attributedText")
         aCoder.encode(NSValue(range: selectedRange), forKey: "selectedRange")
-        aCoder.encode(textVerticalAlignment, forKey: "textVerticalAlignment")
-        aCoder.encode(dataDetectorTypes.rawValue, forKey: "dataDetectorTypes")
+        aCoder.encode(textVerticalAlignment.rawValue, forKey: "textVerticalAlignment")
+        aCoder.encode(Int(bitPattern: dataDetectorTypes.rawValue), forKey: "dataDetectorTypes")
         aCoder.encode(textContainerInset, forKey: "textContainerInset")
         aCoder.encode(exclusionPaths, forKey: "exclusionPaths")
         aCoder.encode(isVerticalForm, forKey: "isVerticalForm")

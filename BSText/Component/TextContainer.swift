@@ -294,8 +294,20 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
     }
     
     
+    private var _readonly = false
     ///< used only in TextLayout.implementation
-    internal var readonly = false
+    internal var readonly: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _readonly
+        }
+        set {
+            lock.lock()
+            _readonly = newValue
+            lock.unlock()
+        }
+    }
     internal let lock = NSLock()
 
     
@@ -328,15 +340,15 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
         lock.lock()
         one._size = _size
         one._insets = _insets
-        one._path = _path
-        one._exclusionPaths = _exclusionPaths
+        one._path = _path?.copy() as? UIBezierPath
+        one._exclusionPaths = _exclusionPaths?.compactMap { $0.copy() as? UIBezierPath }
         one._pathFillEvenOdd = _pathFillEvenOdd
         one._pathLineWidth = _pathLineWidth
         one._isVerticalForm = _isVerticalForm
         one._maximumNumberOfRows = _maximumNumberOfRows
         one._truncationType = _truncationType
         one._truncationToken = _truncationToken?.copy() as? NSAttributedString
-        one._linePositionModifier = _linePositionModifier
+        one._linePositionModifier = _linePositionModifier?.copy(with: zone) as? TextLinePositionModifier
         lock.unlock()
         return one
     }
@@ -347,6 +359,8 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
     
     // MARK: - NSCoding
     @objc public func encode(with aCoder: NSCoder) {
+        lock.lock()
+        defer { lock.unlock() }
         aCoder.encode(_size, forKey: "size")
         aCoder.encode(_insets, forKey: "insets")
         aCoder.encode(_path, forKey: "path")
@@ -358,7 +372,7 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
         aCoder.encode(_truncationType.rawValue, forKey: "truncationType")
         aCoder.encode(_truncationToken, forKey: "truncationToken")
         if (_linePositionModifier?.responds(to: #selector(self.encode(with:))) ?? false) {
-            aCoder.encode(linePositionModifier, forKey: "linePositionModifier")
+            aCoder.encode(_linePositionModifier, forKey: "linePositionModifier")
         }
     }
     
@@ -366,15 +380,19 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
         self.init()
         _size = aDecoder.decodeCGSize(forKey: "size")
         _insets = aDecoder.decodeUIEdgeInsets(forKey: "insets")
-        _path = aDecoder.decodeObject(forKey: "path") as? UIBezierPath
-        _exclusionPaths = aDecoder.decodeObject(forKey: "exclusionPaths") as? [UIBezierPath]
+        _path = aDecoder.decodeObject(of: UIBezierPath.self, forKey: "path")
+        _exclusionPaths = aDecoder.decodeObject(of: [NSArray.self, UIBezierPath.self], forKey: "exclusionPaths") as? [UIBezierPath]
         _pathFillEvenOdd = aDecoder.decodeBool(forKey: "pathFillEvenOdd")
         _pathLineWidth = CGFloat(aDecoder.decodeFloat(forKey: "pathLineWidth"))
         _isVerticalForm = aDecoder.decodeBool(forKey: "isVerticalForm")
         _maximumNumberOfRows = aDecoder.decodeInteger(forKey: "maximumNumberOfRows")
-        _truncationType = TextTruncationType(rawValue: aDecoder.decodeInteger(forKey: "truncationType"))!
-        _truncationToken = aDecoder.decodeObject(forKey: "truncationToken") as? NSAttributedString
-        _linePositionModifier = aDecoder.decodeObject(forKey: "linePositionModifier") as? TextLinePositionModifier
+        _truncationType = TextTruncationType(rawValue: aDecoder.decodeInteger(forKey: "truncationType")) ?? .none
+        _truncationToken = aDecoder.decodeObject(of: TextUnarchiver.allowedClassesSnapshot(), forKey: "truncationToken") as? NSAttributedString
+        if aDecoder.requiresSecureCoding {
+            _linePositionModifier = aDecoder.decodeObject(of: TextUnarchiver.allowedClassesSnapshot(), forKey: "linePositionModifier") as? TextLinePositionModifier
+        } else {
+            _linePositionModifier = aDecoder.decodeObject(forKey: "linePositionModifier") as? TextLinePositionModifier
+        }
     }
     
     // MARK: - NSSecureCoding
@@ -401,10 +419,27 @@ public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
  A simple implementation of `TextLinePositionModifier`. It can fix each line's position
  to a specified value, lets each line of height be the same.
  */
-public class TextLinePositionSimpleModifier: NSObject, TextLinePositionModifier {
+public class TextLinePositionSimpleModifier: NSObject, TextLinePositionModifier, NSCoding, NSSecureCoding {
     
     ///< The fixed line height (distance between two baseline).
     @objc public var fixedLineHeight: CGFloat = 0
+
+    public override init() {
+        super.init()
+    }
+
+    public static var supportsSecureCoding: Bool {
+        return true
+    }
+
+    public func encode(with aCoder: NSCoder) {
+        aCoder.encode(Double(fixedLineHeight), forKey: "fixedLineHeight")
+    }
+
+    public required convenience init?(coder aDecoder: NSCoder) {
+        self.init()
+        fixedLineHeight = CGFloat(aDecoder.decodeDouble(forKey: "fixedLineHeight"))
+    }
     
     public func modifyLines(_ lines: [TextLine]?, fromText text: NSAttributedString?, in container: TextContainer?) {
         

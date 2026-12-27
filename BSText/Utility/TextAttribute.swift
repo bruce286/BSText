@@ -18,8 +18,16 @@ import CoreText
     case uiKit = 1      // (1 << 0)
     ///< CoreText attributes, used by CoreText.
     case coreText = 2   // (1 << 1)
+    ///< UIKit + CoreText attributes.
+    case uiKitAndCoreText = 3
     ///< Text attributes, used by BSText.
     case bsText = 4     // (1 << 2)
+    ///< UIKit + BSText attributes.
+    case uiKitAndBSText = 5
+    ///< CoreText + BSText attributes.
+    case coreTextAndBSText = 6
+    ///< UIKit + CoreText + BSText attributes.
+    case all = 7
 }
 
 /**
@@ -286,6 +294,19 @@ public class TextBackedString: NSObject, NSCoding, NSCopying, NSSecureCoding, @u
     public static var supportsSecureCoding: Bool {
         return true
     }
+    
+    // MARK: - Equality
+    public override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? TextBackedString else { return false }
+        if self === other { return true }
+        return string == other.string
+    }
+    
+    public override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(string)
+        return hasher.finalize()
+    }
 }
 
 
@@ -336,6 +357,19 @@ public class TextBinding: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchec
     // MARK: - NSSecureCoding
     public static var supportsSecureCoding: Bool {
         return true
+    }
+    
+    // MARK: - Equality
+    public override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? TextBinding else { return false }
+        if self === other { return true }
+        return deleteConfirm == other.deleteConfirm
+    }
+    
+    public override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(deleteConfirm)
+        return hasher.finalize()
     }
 }
 
@@ -421,14 +455,14 @@ public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
     required public init?(coder aDecoder: NSCoder) {
         super.init()
         
-        color = aDecoder.decodeObject(forKey: "color") as? UIColor
+        color = aDecoder.decodeObject(of: UIColor.self, forKey: "color")
         radius = CGFloat(aDecoder.decodeFloat(forKey: "radius"))
         offset = aDecoder.decodeCGSize(forKey: "offset")
         if aDecoder.containsValue(forKey: "blendMode"),
            let mode = CGBlendMode(rawValue: Int32(truncatingIfNeeded: aDecoder.decodeInteger(forKey: "blendMode"))) {
             blendMode = mode
         }
-        subShadow = aDecoder.decodeObject(forKey: "subShadow") as? TextShadow
+        subShadow = aDecoder.decodeObject(of: TextShadow.self, forKey: "subShadow")
     }
     
     // MARK: - NSCopying
@@ -440,7 +474,7 @@ public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
         one.radius = radius
         one.offset = offset
         one.blendMode = blendMode
-        one.subShadow = subShadow?.copy() as? TextShadow
+        one.subShadow = subShadow?.copy(with: zone) as? TextShadow
         
         return one
     }
@@ -448,6 +482,28 @@ public class TextShadow: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
     // MARK: - NSSecureCoding
     public static var supportsSecureCoding: Bool {
         return true
+    }
+    
+    // MARK: - Equality
+    public override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? TextShadow else { return false }
+        if self === other { return true }
+        return color == other.color &&
+            offset == other.offset &&
+            radius == other.radius &&
+            blendMode == other.blendMode &&
+            subShadow == other.subShadow
+    }
+    
+    public override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(color)
+        hasher.combine(offset.width)
+        hasher.combine(offset.height)
+        hasher.combine(radius)
+        hasher.combine(blendMode.rawValue)
+        hasher.combine(subShadow)
+        return hasher.finalize()
     }
 }
 
@@ -470,7 +526,11 @@ public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding, @unc
             TextLineStyle(rawValue: styleRawValue) ?? TextLineStyle(rawValue: styleRawValue & 0xff) ?? .none
         }
         set {
-            styleRawValue = newValue.rawValue
+            if (newValue.rawValue & 0xf00) == 0 && newValue != .none {
+                styleRawValue = (styleRawValue & 0xf00) | (newValue.rawValue & 0xff)
+            } else {
+                styleRawValue = newValue.rawValue
+            }
         }
     }
     
@@ -541,13 +601,32 @@ public class TextDecoration: NSObject, NSCoding, NSCopying, NSSecureCoding, @unc
         one.styleRawValue = styleRawValue
         one.width = width
         one.color = color
-        one.shadow = shadow?.copy() as? TextShadow
+        one.shadow = shadow?.copy(with: zone) as? TextShadow
         return one
     }
     
     // MARK: - NSSecureCoding
     public static var supportsSecureCoding: Bool {
         return true
+    }
+    
+    // MARK: - Equality
+    public override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? TextDecoration else { return false }
+        if self === other { return true }
+        return styleRawValue == other.styleRawValue &&
+            width == other.width &&
+            color == other.color &&
+            shadow == other.shadow
+    }
+    
+    public override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(styleRawValue)
+        hasher.combine(width)
+        hasher.combine(color)
+        hasher.combine(shadow)
+        return hasher.finalize()
     }
 }
 
@@ -576,7 +655,11 @@ public class TextBorder: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
             TextLineStyle(rawValue: lineStyleRawValue) ?? TextLineStyle(rawValue: lineStyleRawValue & 0xff) ?? .single
         }
         set {
-            lineStyleRawValue = newValue.rawValue
+            if (newValue.rawValue & 0xf00) == 0 && newValue != .none {
+                lineStyleRawValue = (lineStyleRawValue & 0xf00) | (newValue.rawValue & 0xff)
+            } else {
+                lineStyleRawValue = newValue.rawValue
+            }
         }
     }
     
@@ -668,9 +751,39 @@ public class TextBorder: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
         one.lineJoin = lineJoin
         one.insets = insets
         one.cornerRadius = cornerRadius
-        one.shadow = shadow?.copy() as? TextShadow
+        one.shadow = shadow?.copy(with: zone) as? TextShadow
         one.fillColor = fillColor
         return one
+    }
+    
+    // MARK: - Equality
+    public override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? TextBorder else { return false }
+        if self === other { return true }
+        return lineStyleRawValue == other.lineStyleRawValue &&
+            strokeWidth == other.strokeWidth &&
+            strokeColor == other.strokeColor &&
+            lineJoin == other.lineJoin &&
+            insets == other.insets &&
+            cornerRadius == other.cornerRadius &&
+            shadow == other.shadow &&
+            fillColor == other.fillColor
+    }
+    
+    public override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(lineStyleRawValue)
+        hasher.combine(strokeWidth)
+        hasher.combine(strokeColor)
+        hasher.combine(lineJoin.rawValue)
+        hasher.combine(insets.top)
+        hasher.combine(insets.left)
+        hasher.combine(insets.bottom)
+        hasher.combine(insets.right)
+        hasher.combine(cornerRadius)
+        hasher.combine(shadow)
+        hasher.combine(fillColor)
+        return hasher.finalize()
     }
 }
 
@@ -710,7 +823,15 @@ public class TextAttachment: NSObject, NSCoding, NSCopying, NSSecureCoding, @unc
     
     // MARK: - NSCoding
     public func encode(with aCoder: NSCoder) {
-        aCoder.encode(content, forKey: "content")
+        if aCoder.requiresSecureCoding {
+            if let obj = content,
+               let secure = obj as? NSSecureCoding,
+               type(of: secure).supportsSecureCoding {
+                aCoder.encode(secure, forKey: "content")
+            }
+        } else {
+            aCoder.encode(content, forKey: "content")
+        }
         aCoder.encode(contentMode.rawValue, forKey: "contentMode")
         aCoder.encode(contentInsets, forKey: "contentInsets")
         aCoder.encode(userInfo, forKey: "userInfo")
@@ -718,13 +839,14 @@ public class TextAttachment: NSObject, NSCoding, NSCopying, NSSecureCoding, @unc
     
     required public init?(coder aDecoder: NSCoder) {
         super.init()
-        content = aDecoder.decodeObject(forKey: "content")
+        let allowed = TextUnarchiver.allowedClassesSnapshot()
+        content = aDecoder.decodeObject(of: allowed, forKey: "content")
         if aDecoder.containsValue(forKey: "contentMode"),
            let mode = UIView.ContentMode(rawValue: aDecoder.decodeInteger(forKey: "contentMode")) {
             contentMode = mode
         }
         contentInsets = aDecoder.decodeUIEdgeInsets(forKey: "contentInsets")
-        userInfo = aDecoder.decodeObject(forKey: "userInfo") as? NSDictionary
+        userInfo = aDecoder.decodeObject(of: allowed, forKey: "userInfo") as? NSDictionary
     }
     
     // MARK: - NSCopying
@@ -835,18 +957,27 @@ public class TextHighlight: NSObject, NSCoding, NSCopying, NSSecureCoding, @unch
     
     required public init?(coder aDecoder: NSCoder) {
         super.init()
-        if let data = aDecoder.decodeObject(forKey: "attributes") as? Data,
+        let allowed = TextUnarchiver.allowedClassesSnapshot()
+        if let data = aDecoder.decodeObject(of: NSData.self, forKey: "attributes") as Data?,
            let attr = TextUnarchiver.unarchiveObject(with: data) as? [NSAttributedString.Key : Any] {
             attributes = attr
         }
-        userInfo = aDecoder.decodeObject(forKey: "userInfo") as? NSDictionary
+        userInfo = aDecoder.decodeObject(of: allowed, forKey: "userInfo") as? NSDictionary
     }
     
     // MARK: - NSCopying
     public func copy(with zone: NSZone? = nil) -> Any {
         let one = TextHighlight()
-        one.attributes = self.attributes
-        one.userInfo = self.userInfo
+        var copiedAttributes = [NSAttributedString.Key: Any](minimumCapacity: self.attributes.count)
+        for (key, value) in self.attributes {
+            if let copyable = value as? NSCopying {
+                copiedAttributes[key] = copyable.copy(with: zone)
+            } else {
+                copiedAttributes[key] = value
+            }
+        }
+        one.attributes = copiedAttributes
+        one.userInfo = self.userInfo?.copy(with: zone) as? NSDictionary
         one.tapAction = self.tapAction
         one.longPressAction = self.longPressAction
         return one

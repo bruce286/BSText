@@ -72,8 +72,22 @@ public class TextPosition: UITextPosition, NSCopying {
         }
     }
     
-    public func hash() -> Int {
-        return offset * 2 + (affinity == TextAffinity.forward ? 1 : 0)
+    nonisolated public override var hash: Int {
+        return MainActor.assumeIsolated {
+            var hasher = Hasher()
+            hasher.combine(offset)
+            hasher.combine(affinity.rawValue)
+            return hasher.finalize()
+        }
+    }
+    
+    nonisolated public override func isEqual(_ object: Any?) -> Bool {
+        guard let o = object as? TextPosition else {
+            return false
+        }
+        return MainActor.assumeIsolated {
+            offset == o.offset && affinity == o.affinity
+        }
     }
     
     public func isEqual(_ object: TextPosition?) -> Bool {
@@ -210,8 +224,15 @@ public class TextRange: UITextRange, NSCopying {
         }
     }
     
-    func hash() -> Int {
-        return (MemoryLayout<Int>.size == 8 ? Int(CFSwapInt64(UInt64(start.hash()))) : Int(CFSwapInt32(UInt32(start.hash()))) + end.hash())
+    nonisolated public override var hash: Int {
+        return MainActor.assumeIsolated {
+            var hasher = Hasher()
+            hasher.combine(_start.offset)
+            hasher.combine(_start.affinity.rawValue)
+            hasher.combine(_end.offset)
+            hasher.combine(_end.affinity.rawValue)
+            return hasher.finalize()
+        }
     }
     
     nonisolated override public func isEqual(_ object: Any?) -> Bool {

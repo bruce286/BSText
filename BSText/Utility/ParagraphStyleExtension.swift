@@ -101,13 +101,14 @@ public extension NSParagraphStyle {
             }
         }
         
+        // Note: CoreText's CTParagraphStyleSpecifier does not natively support `hyphenationFactor`.
         var defaultTabInterval: CGFloat = 0
         if CTParagraphStyleGetValueForSpecifier(ctStyle, CTParagraphStyleSpecifier.defaultTabInterval, MemoryLayout<CGFloat>.size, &defaultTabInterval) {
             
             style.defaultTabInterval = defaultTabInterval
         }
         
-        return style
+        return (style.copy() as? NSParagraphStyle) ?? style
     }
     /**
      Creates and returns a CoreText Paragraph Style. (need call CFRelease() after used)

@@ -2,7 +2,9 @@ import XCTest
 import SwiftUI
 import ImageIO
 @testable import BSText
+#if canImport(BSTextSwiftUI)
 import BSTextSwiftUI
+#endif
 
 final class BSTextModernEcosystemTests: XCTestCase {
 

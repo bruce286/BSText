@@ -93,7 +93,7 @@ public class TextSimpleMarkdownParser: NSObject, TextParser {
     ///< > quote
     private var regexBlockQuote = try! NSRegularExpression(pattern: "^[ \\t]*>[ \\t>]*", options: .anchorsMatchLines)
     ///< \tcode \tcode
-    private var regexCodeBlock = try! NSRegularExpression(pattern: "(^\\s*$\\n)((( {4}|\\t).*(\\n|\\z))|(^\\s*$\\n))+", options: .anchorsMatchLines)
+    private var regexCodeBlock = try! NSRegularExpression(pattern: "^[ \\t]*\\n(?:(?: {4}|\\t)[^\\n]*(?:\\n|\\z)(?:(?!(?: {4}|\\t))[ \\t]*\\n)*)+", options: .anchorsMatchLines)
     private var regexNotEmptyLine = try! NSRegularExpression(pattern: "^[ \\t]*[^ \\t]+[ \\t]*$", options: .anchorsMatchLines)
     
     private var _fontSize: CGFloat = 14
@@ -379,15 +379,10 @@ public class TextSimpleMarkdownParser: NSObject, TextParser {
                 let codeR = NSRange(location: r.location + lenStart, length: r.length - lenStart - lenEnd)
                 text?.bs_set(color: self.codeTextColor, range: codeR)
                 text?.bs_set(font: self.monospaceFont, range: codeR)
-                let border = TextBorder()
-                border.lineStyle = TextLineStyle.single
-                border.fillColor = UIColor(white: 0.184, alpha: 0.090)
-                
-                border.strokeColor = UIColor(white: 0.200, alpha: 0.300)
-                border.insets = UIEdgeInsets(top: -1, left: 0, bottom: -1, right: 0)
-                border.cornerRadius = 3
-                border.strokeWidth = TextUtilities.textCGFloat(fromPixel: 2)
-                text?.bs_set(textBlockBorder: (self.border.copy() as? TextBorder), range: codeR)
+                let codeBorder = (self.border.copy() as? TextBorder) ?? TextBorder()
+                codeBorder.cornerRadius = 3
+                codeBorder.strokeWidth = TextUtilities.textCGFloat(fromPixel: 2)
+                text?.bs_set(textBlockBorder: codeBorder, range: codeR)
             }
         })
         
@@ -407,7 +402,7 @@ public class TextSimpleEmoticonParser: NSObject, TextParser {
     
     private var regex: NSRegularExpression?
     private var mapper: [String : UIImage]?
-    private lazy var lock = DispatchSemaphore(value: 1)
+    private let lock = NSLock()
     
     /**
      The custom emoticon mapper.
@@ -417,25 +412,31 @@ public class TextSimpleEmoticonParser: NSObject, TextParser {
     @objc public var emoticonMapper: [String : UIImage]? {
         
         get {
-            lock.wait()
+            lock.lock()
             let m = self.mapper
-            lock.signal()
+            lock.unlock()
             
             return m
         }
         set {
-            lock.wait()
+            lock.lock()
             self.mapper = newValue
             
             if let tmpMapper = newValue, !tmpMapper.isEmpty {
-                let escapedKeys = tmpMapper.keys.map { NSRegularExpression.escapedPattern(for: $0) }
+                let sortedKeys = tmpMapper.keys.sorted { lhs, rhs in
+                    let lLen = lhs.utf16.count
+                    let rLen = rhs.utf16.count
+                    if lLen != rLen { return lLen > rLen }
+                    return lhs < rhs
+                }
+                let escapedKeys = sortedKeys.map { NSRegularExpression.escapedPattern(for: $0) }
                 let pattern = "(" + escapedKeys.joined(separator: "|") + ")"
                 regex = try? NSRegularExpression(pattern: pattern, options: [])
             } else {
                 regex = nil
             }
             
-            lock.signal()
+            lock.unlock()
         }
     }
     
@@ -482,40 +483,57 @@ public class TextSimpleEmoticonParser: NSObject, TextParser {
             return false
         }
 
-        let tmpMapper: [AnyHashable : UIImage]?
+        let tmpMapper: [String : UIImage]?
         let tmpRegex: NSRegularExpression?
 
-        lock.wait()
+        lock.lock()
         tmpMapper = mapper
         tmpRegex = regex
-        lock.signal()
+        lock.unlock()
 
-        guard let tMapper = tmpMapper, tMapper.count > 0, tmpRegex != nil else {
+        guard let tMapper = tmpMapper, tMapper.count > 0, let tmpRegex = tmpRegex else {
             return false
         }
 
-        let matches = tmpRegex?.matches(in: t.string, options: [], range: NSRange(location: 0, length: t.length))
-        if matches?.count == 0 {
+        let sourceStr = t.string as NSString
+        let matches = tmpRegex.matches(in: sourceStr as String, options: [], range: NSRange(location: 0, length: sourceStr.length))
+        if matches.isEmpty {
             return false
         }
         var selectedRange = range != nil ? range!.pointee : NSRange(location: 0, length: 0)
         var cutLength: Int = 0
+        var didChange = false
         
-        for one in matches ?? [] {
-            var oneRange = one.range
-            if oneRange.length == 0 {
+        for one in matches {
+            let originalRange = one.range
+            if originalRange.length == 0 ||
+                originalRange.location == NSNotFound ||
+                originalRange.location > sourceStr.length ||
+                originalRange.length > sourceStr.length - originalRange.location {
                 continue
             }
-            oneRange.location -= cutLength
-            let subStr = (t.string as NSString).substring(with: oneRange)
-            let emoticon = tMapper[subStr]
-            guard let _ = emoticon else {
+            let subStr = sourceStr.substring(with: originalRange)
+            guard let emoticon = tMapper[subStr] else {
                 continue
             }
+            let targetLocation = originalRange.location - cutLength
+            guard targetLocation >= 0,
+                  targetLocation <= t.length,
+                  originalRange.length <= t.length - targetLocation else {
+                continue
+            }
+            let oneRange = NSRange(location: targetLocation, length: originalRange.length)
             var fontSize: CGFloat = 12 // CoreText default value
             
-            if let font = t.bs_attribute(NSAttributedString.Key.font, at: oneRange.location) as! CTFont? {
-                fontSize = CTFontGetSize(font)
+            if let rawFont = t.bs_attribute(NSAttributedString.Key.font, at: oneRange.location) {
+                if let uiFont = rawFont as? UIFont {
+                    fontSize = uiFont.pointSize
+                } else if CFGetTypeID(rawFont as CFTypeRef) == CTFontGetTypeID() {
+                    fontSize = CTFontGetSize(rawFont as! CTFont)
+                }
+            }
+            if fontSize <= 0 {
+                fontSize = 12
             }
             let atr: NSMutableAttributedString?
             if Thread.isMainThread {
@@ -534,20 +552,27 @@ public class TextSimpleEmoticonParser: NSObject, TextParser {
                     alignment: .center
                 )
             }
+            guard let attachmentText = atr, attachmentText.length > 0 else {
+                continue
+            }
             let backedstring = TextBackedString()
             backedstring.string = subStr
-            atr?.bs_set(textBackedString: backedstring, range: NSRange(location: 0, length: atr?.length ?? 0))
-            text?.replaceCharacters(in: oneRange, with: atr?.string ?? "")
-            text?.bs_removeDiscontinuousAttributes(in: NSRange(location: oneRange.location, length: atr?.length ?? 0))
-            if let anAttributes = atr?.bs_attributes {
-                text?.addAttributes(anAttributes, range: NSRange(location: oneRange.location, length: atr?.length ?? 0))
+            attachmentText.bs_set(textBackedString: backedstring, range: NSRange(location: 0, length: attachmentText.length))
+            t.replaceCharacters(in: oneRange, with: attachmentText.string)
+            let insertedRange = NSRange(location: oneRange.location, length: attachmentText.length)
+            t.bs_removeDiscontinuousAttributes(in: insertedRange)
+            if let anAttributes = attachmentText.bs_attributes {
+                t.addAttributes(anAttributes, range: insertedRange)
             }
-            selectedRange = _replaceText(in: oneRange, withLength: atr?.length ?? 0, selectedRange: selectedRange)
-            cutLength += oneRange.length - 1
+            selectedRange = _replaceText(in: oneRange, withLength: attachmentText.length, selectedRange: selectedRange)
+            cutLength += oneRange.length - attachmentText.length
+            didChange = true
         }
         
-        range?.pointee = selectedRange
+        if didChange {
+            range?.pointee = selectedRange
+        }
 
-        return true
+        return didChange
     }
 }

@@ -10,39 +10,108 @@ import Foundation
 import UIKit
 
 /// Proxy that breaks retain cycles for Timer and CADisplayLink without mutating class method tables.
-public class WeakTimerProxy: NSObject {
+public class WeakTimerProxy: NSObject, @unchecked Sendable {
     
-    weak var target: NSObjectProtocol?
-    var sel: Selector?
-    public weak var timer: Timer?
-    public weak var displayLink: CADisplayLink?
+    private let lock = NSLock()
+    private weak var _target: NSObjectProtocol?
+    private var _sel: Selector?
+    private weak var _timer: Timer?
+    private weak var _displayLink: CADisplayLink?
+
+    weak var target: NSObjectProtocol? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _target
+        }
+        set {
+            lock.lock()
+            _target = newValue
+            lock.unlock()
+        }
+    }
+
+    var sel: Selector? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _sel
+        }
+        set {
+            lock.lock()
+            _sel = newValue
+            lock.unlock()
+        }
+    }
+
+    public weak var timer: Timer? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _timer
+        }
+        set {
+            lock.lock()
+            _timer = newValue
+            lock.unlock()
+        }
+    }
+
+    public weak var displayLink: CADisplayLink? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _displayLink
+        }
+        set {
+            lock.lock()
+            _displayLink = newValue
+            lock.unlock()
+        }
+    }
     
     public required init(target: NSObjectProtocol?, sel: Selector?) {
-        self.target = target
-        self.sel = sel
+        self._target = target
+        self._sel = sel
         super.init()
     }
     
     @objc func fire(_ sender: Any) {
-        guard let target = self.target, let sel = self.sel, target.responds(to: sel) else {
-            self.timer?.invalidate()
-            self.displayLink?.invalidate()
+        lock.lock()
+        let currentTarget = _target
+        let currentSel = _sel
+        let currentTimer = _timer
+        let currentDisplayLink = _displayLink
+        lock.unlock()
+        guard let target = currentTarget, let sel = currentSel, target.responds(to: sel) else {
+            currentTimer?.invalidate()
+            currentDisplayLink?.invalidate()
             return
         }
-        let selectorName = NSStringFromSelector(sel)
-        if selectorName.contains(":") {
-            _ = target.perform(sel, with: sender)
-        } else {
+        let colonCount = NSStringFromSelector(sel).reduce(0) { $1 == ":" ? $0 + 1 : $0 }
+        switch colonCount {
+        case 0:
             _ = target.perform(sel)
+        case 1:
+            _ = target.perform(sel, with: sender)
+        default:
+            assertionFailure("WeakTimerProxy only supports 0- or 1-argument selectors, got \(NSStringFromSelector(sel))")
+            currentTimer?.invalidate()
+            currentDisplayLink?.invalidate()
         }
     }
     
     override public func forwardingTarget(for aSelector: Selector!) -> Any? {
-        if let target = self.target, target.responds(to: aSelector) {
+        lock.lock()
+        let currentTarget = _target
+        let currentTimer = _timer
+        let currentDisplayLink = _displayLink
+        lock.unlock()
+        if let target = currentTarget, target.responds(to: aSelector) {
             return target
         }
-        self.timer?.invalidate()
-        self.displayLink?.invalidate()
+        currentTimer?.invalidate()
+        currentDisplayLink?.invalidate()
         return nil
     }
 }

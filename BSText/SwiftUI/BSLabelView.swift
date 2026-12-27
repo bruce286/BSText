@@ -33,6 +33,7 @@ public struct BSLabelView: UIViewRepresentable {
     @Environment(\.lineLimit) private var envLineLimit
     @Environment(\.layoutDirection) private var envLayoutDirection
     @Environment(\.sizeCategory) private var envSizeCategory
+    @Environment(\.displayScale) private var envDisplayScale
 
     private let content: Content
     private var font: UIFont?
@@ -104,16 +105,20 @@ public struct BSLabelView: UIViewRepresentable {
             return layout.textBoundingSize
         }
 
+        let isUnboundedWidth: Bool
         let targetWidth: CGFloat
         if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth > 0 {
             targetWidth = TextUtilities.textCGFloat(pixelRound: proposedWidth)
+            isUnboundedWidth = false
         } else if let proposedWidth = proposal.width, proposedWidth == 0 {
             targetWidth = 0
+            isUnboundedWidth = false
         } else {
             targetWidth = TextContainer.textContainerMaxSize.width
+            isUnboundedWidth = true
         }
 
-        let quantizedWidth = Int((targetWidth * 2).rounded())
+        let quantizedWidth = isUnboundedWidth ? -1 : Int((targetWidth * 2).rounded())
         let cacheKey = SizingKey(
             content: content,
             width: quantizedWidth,
@@ -122,22 +127,114 @@ public struct BSLabelView: UIViewRepresentable {
             color: textColor,
             alignment: resolvedAlignment,
             lineBreakMode: lineBreakMode,
+            truncationToken: truncationToken,
             parserID: parser.map { ObjectIdentifier($0) },
             hasExpandableConfig: expandableConfig != nil,
-            sizeCategory: envSizeCategory
+            sizeCategory: envSizeCategory,
+            displayScale: envDisplayScale
         )
         if let cached = context.coordinator.cachedSize, context.coordinator.cachedSizingKey == cacheKey {
             return cached
         }
 
-        let measured = uiView.sizeThatFits(CGSize(width: targetWidth, height: TextContainer.textContainerMaxSize.height))
-        let result = CGSize(
-            width: ceil(min(measured.width, targetWidth)),
-            height: ceil(measured.height)
+        let measureText = buildMeasurementText(fallbackFont: font ?? uiView.font, fallbackColor: textColor ?? uiView.textColor)
+        let container = TextContainer()
+        container.size = CGSize(width: targetWidth, height: TextContainer.textContainerMaxSize.height)
+        container.maximumNumberOfRows = resolvedLineLimit
+        container.truncationToken = truncationToken
+        switch lineBreakMode {
+        case .byTruncatingHead:
+            container.truncationType = .start
+        case .byTruncatingTail:
+            container.truncationType = .end
+        case .byTruncatingMiddle:
+            container.truncationType = .middle
+        default:
+            container.truncationType = .none
+        }
+
+        let layoutDir: UIUserInterfaceLayoutDirection = envLayoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        let layout = BSTextLayoutCache.shared.layout(
+            container: container,
+            text: measureText,
+            displayScale: envDisplayScale,
+            layoutDirection: layoutDir,
+            contentSizeCategory: uiView.traitCollection.preferredContentSizeCategory
         )
+        let measured = layout?.textBoundingSize ?? .zero
+        let resultWidth = isUnboundedWidth ? ceil(measured.width) : ceil(min(measured.width, targetWidth))
+        let result = CGSize(width: resultWidth, height: ceil(measured.height))
         context.coordinator.cachedSizingKey = cacheKey
         context.coordinator.cachedSize = result
         return result
+    }
+
+    private func buildMeasurementText(fallbackFont: UIFont?, fallbackColor: UIColor?) -> NSAttributedString {
+        let base: NSMutableAttributedString
+        switch content {
+        case .layout(let layout):
+            return layout.text ?? NSAttributedString()
+        case .attributed(let attr):
+            let filled = Self.applyingDefaultAttributes(to: attr, defaultFont: font, defaultColor: textColor)
+            base = NSMutableAttributedString(attributedString: filled)
+        case .plain(let str):
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: fallbackFont ?? UIFont.systemFont(ofSize: 17),
+                .foregroundColor: fallbackColor ?? UIColor.black
+            ]
+            if let explicitFont = font { attrs[.font] = explicitFont }
+            if let explicitColor = textColor { attrs[.foregroundColor] = explicitColor }
+            base = NSMutableAttributedString(string: str, attributes: attrs)
+        }
+        if base.length > 0 {
+            base.bs_alignment = resolvedAlignment
+            switch lineBreakMode {
+            case .byWordWrapping, .byCharWrapping, .byClipping:
+                base.bs_lineBreakMode = lineBreakMode
+            case .byTruncatingHead, .byTruncatingTail, .byTruncatingMiddle:
+                base.bs_lineBreakMode = .byWordWrapping
+            default:
+                break
+            }
+        }
+        if let parser = parser {
+            var selectedRange: NSRange? = nil
+            _ = parser.parse(base, selectedRange: &selectedRange)
+        }
+        return base
+    }
+
+    private static func applyingDefaultAttributes(
+        to attr: NSAttributedString,
+        defaultFont: UIFont?,
+        defaultColor: UIColor?
+    ) -> NSAttributedString {
+        guard defaultFont != nil || defaultColor != nil, attr.length > 0 else {
+            return attr
+        }
+        var mutable: NSMutableAttributedString?
+        let fullRange = NSRange(location: 0, length: attr.length)
+        if let defaultFont = defaultFont {
+            attr.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
+                if value == nil {
+                    if mutable == nil {
+                        mutable = NSMutableAttributedString(attributedString: attr)
+                    }
+                    mutable?.addAttribute(.font, value: defaultFont, range: range)
+                }
+            }
+        }
+        if let defaultColor = defaultColor {
+            attr.enumerateAttribute(.foregroundColor, in: fullRange, options: []) { value, range, _ in
+                if value == nil {
+                    if mutable == nil {
+                        mutable = NSMutableAttributedString(attributedString: attr)
+                    }
+                    mutable?.addAttribute(.foregroundColor, value: defaultColor, range: range)
+                }
+            }
+        }
+        return mutable ?? attr
     }
 
     private var resolvedLineLimit: Int {
@@ -198,18 +295,12 @@ public struct BSLabelView: UIViewRepresentable {
         case .attributed(let attr):
             if contentChanged {
                 label.ignoreCommonProperties = false
+                let resolvedAttr = Self.applyingDefaultAttributes(to: attr, defaultFont: font, defaultColor: textColor)
                 if let expandableConfig = expandableConfig {
-                    label.bs.setExpandable(expandableConfig, text: attr, onToggle: onExpandToggle)
+                    label.bs.setExpandable(expandableConfig, text: resolvedAttr, onToggle: onExpandToggle)
                 } else {
                     label.truncationToken = truncationToken
-                    label.attributedText = attr
-                }
-                // Only override font/color if explicitly supplied AND text has none at index 0.
-                if let font = font, attr.bs_font == nil {
-                    label.font = font
-                }
-                if let textColor = textColor, attr.bs_color == nil {
-                    label.textColor = textColor
+                    label.attributedText = resolvedAttr
                 }
             }
         case .plain(let str):
@@ -257,9 +348,35 @@ public struct BSLabelView: UIViewRepresentable {
         let color: UIColor?
         let alignment: NSTextAlignment
         let lineBreakMode: NSLineBreakMode
+        let truncationToken: NSAttributedString?
         let parserID: ObjectIdentifier?
         let hasExpandableConfig: Bool
         let sizeCategory: ContentSizeCategory
+        let displayScale: CGFloat
+
+        static func == (lhs: SizingKey, rhs: SizingKey) -> Bool {
+            let tokensEqual: Bool
+            switch (lhs.truncationToken, rhs.truncationToken) {
+            case (nil, nil):
+                tokensEqual = true
+            case let (a?, b?):
+                tokensEqual = a === b || a.isEqual(to: b)
+            default:
+                tokensEqual = false
+            }
+            return lhs.content == rhs.content &&
+                lhs.width == rhs.width &&
+                lhs.lines == rhs.lines &&
+                lhs.font == rhs.font &&
+                lhs.color == rhs.color &&
+                lhs.alignment == rhs.alignment &&
+                lhs.lineBreakMode == rhs.lineBreakMode &&
+                tokensEqual &&
+                lhs.parserID == rhs.parserID &&
+                lhs.hasExpandableConfig == rhs.hasExpandableConfig &&
+                lhs.sizeCategory == rhs.sizeCategory &&
+                lhs.displayScale == rhs.displayScale
+        }
     }
 
     public final class Coordinator {

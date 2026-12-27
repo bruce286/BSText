@@ -66,12 +66,16 @@ public class TextTransaction: NSObject, @unchecked Sendable {
         if Thread.isMainThread {
             MainActor.assumeIsolated {
                 let _ = kTextTransactionSetup
+                transactionSet = transactionSet.filter { $0.target != nil }
+                guard target != nil else { return }
                 transactionSet.insert(self)
             }
         } else {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     let _ = kTextTransactionSetup
+                    transactionSet = transactionSet.filter { $0.target != nil }
+                    guard self.target != nil else { return }
                     transactionSet.insert(self)
                 }
             }
@@ -92,6 +96,9 @@ public class TextTransaction: NSObject, @unchecked Sendable {
         if self === other {
             return true
         }
-        return other.selector == selector && other.targetIdentifier == targetIdentifier
+        guard let selfTarget = self.target, let otherTarget = other.target else {
+            return false
+        }
+        return selfTarget === otherTarget && other.selector == selector
     }
 }

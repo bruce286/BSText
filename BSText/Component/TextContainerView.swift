@@ -54,6 +54,18 @@ public class TextContainerView: UIView {
             if self.layout == newValue {
                 return
             }
+            for view in attachmentViews {
+                if view.superview == self {
+                    view.removeFromSuperview()
+                }
+            }
+            for layer in attachmentLayers {
+                if layer.superlayer == self.layer {
+                    layer.removeFromSuperlayer()
+                }
+            }
+            attachmentViews.removeAll()
+            attachmentLayers.removeAll()
             attachmentChanged = true
             setNeedsDisplay()
         }
@@ -105,22 +117,6 @@ public class TextContainerView: UIView {
             transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
             transition.type = .fade
             layer.add(transition, forKey: "contents")
-        }
-
-        // update attachment
-        if attachmentChanged {
-            for view in attachmentViews {
-                if view.superview == self {
-                    view.removeFromSuperview()
-                }
-            }
-            for layer in attachmentLayers {
-                if layer.superlayer == self.layer {
-                    layer.removeFromSuperlayer()
-                }
-            }
-            attachmentViews.removeAll()
-            attachmentLayers.removeAll()
         }
 
         // draw layout
@@ -194,6 +190,7 @@ public class TextContainerView: UIView {
     }
 
     nonisolated override public func forwardingTarget(for aSelector: Selector!) -> Any? {
+        guard Thread.isMainThread else { return nil }
         return MainActor.assumeIsolated {
             hostView
         }

@@ -9,12 +9,45 @@
 import UIKit
 import CoreText
 
+private final class ActiveRunDelegateBufferRegistry: @unchecked Sendable {
+    static let shared = ActiveRunDelegateBufferRegistry()
+
+    private let lock = NSLock()
+    private var pointers = Set<UnsafeRawPointer>()
+
+    func insert(_ pointer: UnsafeRawPointer) {
+        lock.lock()
+        pointers.insert(pointer)
+        lock.unlock()
+    }
+
+    func remove(_ pointer: UnsafeRawPointer) {
+        lock.lock()
+        pointers.remove(pointer)
+        lock.unlock()
+    }
+
+    func loadDelegate(from pointer: UnsafeRawPointer) -> TextRunDelegate? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard pointers.contains(pointer) else {
+            return nil
+        }
+        return pointer.load(as: TextRunDelegate.self)
+    }
+}
+
 public class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding, @unchecked Sendable {
     
     var userInfo: NSMutableDictionary?
     @objc public var ascent: CGFloat = 0
     @objc public var descent: CGFloat = 0
     @objc public var width: CGFloat = 0
+
+    internal static func delegate(from runDelegate: CTRunDelegate) -> TextRunDelegate? {
+        let ref = CTRunDelegateGetRefCon(runDelegate)
+        return ActiveRunDelegateBufferRegistry.shared.loadDelegate(from: UnsafeRawPointer(ref))
+    }
     
     @objc public var ctRunDelegate: CTRunDelegate {
         
@@ -22,8 +55,10 @@ public class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding, @un
             // MARK: - 此处要使用本类对象，否则之后需要取出 Delegate 的 ConRef 的时候会出问题
             let extentBuffer = UnsafeMutablePointer<TextRunDelegate>.allocate(capacity: 1)
             extentBuffer.initialize(to: self)
+            ActiveRunDelegateBufferRegistry.shared.insert(UnsafeRawPointer(extentBuffer))
             
             var callbacks = CTRunDelegateCallbacks(version: kCTRunDelegateVersion1, dealloc: { (pointer) in
+                ActiveRunDelegateBufferRegistry.shared.remove(UnsafeRawPointer(pointer))
                 let typed = pointer.assumingMemoryBound(to: TextRunDelegate.self)
                 typed.deinitialize(count: 1)
                 typed.deallocate()
@@ -64,7 +99,11 @@ public class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding, @un
         ascent = CGFloat(aDecoder.decodeFloat(forKey: "ascent"))
         descent = CGFloat(aDecoder.decodeFloat(forKey: "descent"))
         width = CGFloat(aDecoder.decodeFloat(forKey: "width"))
-        userInfo = aDecoder.decodeObject(forKey: "userInfo") as? NSMutableDictionary
+        if let decoded = aDecoder.decodeObject(of: TextUnarchiver.allowedClassesSnapshot(), forKey: "userInfo") as? NSDictionary {
+            userInfo = decoded.mutableCopy() as? NSMutableDictionary
+        } else {
+            userInfo = nil
+        }
     }
     
     // MARK: - NSCopying
@@ -73,7 +112,7 @@ public class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding, @un
         one.ascent = ascent
         one.descent = descent
         one.width = width
-        one.userInfo = userInfo
+        one.userInfo = userInfo?.mutableCopy() as? NSMutableDictionary
         return one
     }
     

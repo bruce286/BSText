@@ -7,28 +7,33 @@
 //
 
 import UIKit
-import Accelerate
 import os.lock
 
 public class TextUtilities: NSObject {
     
     // MARK: - getter
     @objc public static let isAppExtension: Bool = {
-        
-        let cls: AnyClass? = NSClassFromString("UIApplication")
-        if cls == nil || !(cls?.responds(to: #selector(getter: UIApplication.shared)) ?? false) {
-            return true
-        }
         if Bundle.main.bundlePath.hasSuffix(".appex") {
             return true
         }
-        
-        return false
+        guard let cls = NSClassFromString("UIApplication") as? NSObject.Type else {
+            return true
+        }
+        let sel = NSSelectorFromString("sharedApplication")
+        return !cls.responds(to: sel)
     }()
     
     @MainActor
     @objc public static var sharedApplication: UIApplication? {
-        return TextUtilities.isAppExtension ? nil : UIApplication.shared
+        guard !TextUtilities.isAppExtension,
+              let cls = NSClassFromString("UIApplication") as? NSObject.Type else {
+            return nil
+        }
+        let sel = NSSelectorFromString("sharedApplication")
+        guard cls.responds(to: sel) else {
+            return nil
+        }
+        return cls.perform(sel)?.takeUnretainedValue() as? UIApplication
     }
 
     @MainActor
@@ -404,35 +409,60 @@ public class TextUtilities: NSObject {
         return transform.ty
     }
     
-    /// 矩阵求逆
+    /// 矩阵求逆（纯 Swift 列主元高斯-约旦消元，行主序 n×n）
     private static func matrix_invert(_ matrix: inout [Double]) -> Int {
-        
-        // 这样写矩阵中总元素个数大于 8 的时候会发生越界导致 Crash
-//        var pivot : __CLPK_integer = 0
-//        var workspace = 0
-        // 这样写个数不受限制
-        let pivot = UnsafeMutablePointer<__CLPK_integer>.allocate(capacity: matrix.count)
-        let workspace = UnsafeMutablePointer<Double>.allocate(capacity: matrix.count)
-        defer {
-            pivot.deallocate()
-            workspace.deallocate()
+        let count = matrix.count
+        let n = Int(sqrt(Double(count)))
+        guard n > 0, n * n == count else {
+            return -1
         }
-        
-        var error: __CLPK_integer = 0
-        
-        var n = __CLPK_integer(sqrt(Double(matrix.count)))
-        var m = n
-        var lda = n
-        
-        dgetrf_(&m, &n, &matrix, &lda, pivot, &error)
-        
-        if error != 0 {
-            return Int(error)
+        var aug = [Double](repeating: 0, count: n * n * 2)
+        let stride = n * 2
+        for r in 0..<n {
+            for c in 0..<n {
+                aug[r * stride + c] = matrix[r * n + c]
+            }
+            aug[r * stride + n + r] = 1.0
         }
-        
-        dgetri_(&m, &matrix, &lda, pivot, workspace, &n, &error)
-        
-        return Int(error)
+        for col in 0..<n {
+            var pivotRow = col
+            var maxAbs = abs(aug[col * stride + col])
+            if col + 1 < n {
+                for r in (col + 1)..<n {
+                    let v = abs(aug[r * stride + col])
+                    if v > maxAbs {
+                        maxAbs = v
+                        pivotRow = r
+                    }
+                }
+            }
+            if maxAbs < 1e-12 {
+                return -1
+            }
+            if pivotRow != col {
+                for c in col..<stride {
+                    aug.swapAt(col * stride + c, pivotRow * stride + c)
+                }
+            }
+            let pivot = aug[col * stride + col]
+            for c in col..<stride {
+                aug[col * stride + c] /= pivot
+            }
+            for r in 0..<n where r != col {
+                let factor = aug[r * stride + col]
+                if factor != 0 {
+                    for c in col..<stride {
+                        aug[r * stride + c] -= factor * aug[col * stride + c]
+                    }
+                }
+            }
+        }
+        for r in 0..<n {
+            for c in 0..<n {
+                matrix[r * n + c] = aug[r * stride + n + c]
+            }
+        }
+        return 0
     }
     
     /**
@@ -535,11 +565,13 @@ public class TextUtilities: NSObject {
     
     @objc public static func textCAGravityToUIViewContentMode(_ gravity: CALayerContentsGravity?) -> UIView.ContentMode {
         
-        guard let g = gravity else {
+        guard let g = gravity,
+              let raw = textCAGravityToUIViewContentModeDic[g],
+              let mode = UIView.ContentMode(rawValue: raw) else {
             return .scaleToFill
         }
         
-        return (UIView.ContentMode(rawValue: textCAGravityToUIViewContentModeDic[g]!))!
+        return mode
     }
     
     /// Convert UIViewContentMode to CALayer's gravity string.
@@ -631,6 +663,7 @@ public class TextUtilities: NSObject {
             tmprect.size = size
         case .left:
             tmprect.origin.y = center.y - size.height * 0.5
+            tmprect.size = size
         case .right:
             tmprect.origin.y = center.y - size.height * 0.5
             tmprect.origin.x += tmprect.size.width - size.width
@@ -678,6 +711,19 @@ public class TextUtilities: NSObject {
     /// Updates the cached display scale on the main thread for safe background reads.
     @objc public static func updateCachedScreenScale(_ scale: CGFloat) {
         ScreenScaleStore.shared.set(scale)
+    }
+
+    /// Resolves the effective display scale for a specific view, falling back to `textScreenScale`.
+    @MainActor
+    internal static func resolvedDisplayScale(for view: UIView?) -> CGFloat {
+        if let traitScale = view?.traitCollection.displayScale, traitScale > 0 {
+            return traitScale
+        }
+        if let screenScale = view?.window?.screen.scale, screenScale > 0 {
+            return screenScale
+        }
+        let fallback = TextUtilities.textScreenScale
+        return fallback > 0 ? fallback : 1
     }
 
     /// Get main screen's scale (safe to call from background rendering queues).

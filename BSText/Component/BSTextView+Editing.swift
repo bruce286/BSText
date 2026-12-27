@@ -9,22 +9,28 @@ import UIKit
 
 extension BSTextView {
 
-    internal func _isPasteboardContainsValidValue() -> Bool {
-        let pasteboard = UIPasteboard.general
-        if (pasteboard.string?.utf16.count ?? 0) > 0 {
+    internal func _canPaste(from pasteboard: UIPasteboard) -> Bool {
+        if pasteboard.hasStrings {
             return true
         }
-        if (pasteboard.bs_AttributedString?.length ?? 0) > 0 {
-            if allowsPasteAttributedString {
-                return true
-            }
+        if allowsPasteAttributedString && pasteboard.contains(pasteboardTypes: [UIPasteboard.UTTypeAttributedString]) {
+            return true
         }
-        if pasteboard.image != nil || (pasteboard.bs_ImageData?.count ?? 0) > 0 {
-            if allowsPasteImage {
-                return true
-            }
+        if allowsPasteImage && (pasteboard.hasImages || pasteboard.contains(pasteboardTypes: [
+            UIPasteboard.UTTypeWEBP,
+            "com.google.webp",
+            "com.compuserve.gif",
+            "public.png",
+            "public.jpeg",
+            "public.image"
+        ])) {
+            return true
         }
         return false
+    }
+
+    internal func _isPasteboardContainsValidValue() -> Bool {
+        return _canPaste(from: UIPasteboard.general)
     }
     
     /// Save current selected attributed text to pasteboard.
@@ -218,16 +224,18 @@ extension BSTextView {
     /// @return Whether changed (text or selection)
     @discardableResult
     internal func _parseText() -> Bool {
-        if (textParser != nil) {
+        if _markedTextRange != nil {
+            return false
+        }
+        if let textParser = textParser {
             let oldTextRange = _selectedTextRange
             var newRange = _selectedTextRange.asRange
             
             _inputDelegate?.textWillChange(self)
-            let textChanged = textParser!.parseText(_innerText, selectedRange: &newRange)
+            let textChanged = textParser.parseText(_innerText, selectedRange: &newRange)
             _inputDelegate?.textDidChange(self)
             
-            var newTextRange = TextRange(range: newRange)
-            newTextRange = _correctedTextRange(newTextRange)!
+            let newTextRange = _correctedTextRange(TextRange(range: newRange)) ?? _selectedTextRange
             
             if !(oldTextRange == newTextRange) {
                 _inputDelegate?.selectionWillChange(self)

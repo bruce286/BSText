@@ -34,6 +34,26 @@ public final class BSTextYYImageLoader: BSTextImageLoader {
         return (image.images?.count ?? 0) > 1
     }
 
+    public func animatedImagePasteboardData(for image: UIImage) -> (data: Data, pasteboardType: String)? {
+        guard let yy = image as? YYImage,
+              let data = yy.animatedImageData,
+              !data.isEmpty else {
+            return fallback.animatedImagePasteboardData(for: image)
+        }
+        let pasteboardType: String
+        switch yy.animatedImageType {
+        case .GIF:
+            pasteboardType = "com.compuserve.gif"
+        case .PNG:
+            pasteboardType = "public.png"
+        case .webP:
+            pasteboardType = "org.webmproject.webp"
+        default:
+            pasteboardType = "public.image"
+        }
+        return (data: data, pasteboardType: pasteboardType)
+    }
+
     public func makeImageView(for image: UIImage) -> UIImageView {
         if isAnimatedImage(image) {
             let view = YYAnimatedImageView()

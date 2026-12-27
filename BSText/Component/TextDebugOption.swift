@@ -202,7 +202,7 @@ private final class DebugOptionStore: @unchecked Sendable {
     }
 }
 
-extension NSPointerArray {
+fileprivate extension NSPointerArray {
     
     func addObject(_ object: AnyObject?) {
         guard let strongObject = object else { return }

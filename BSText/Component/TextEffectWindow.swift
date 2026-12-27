@@ -307,8 +307,8 @@ import UIKit
                     center.y = bounds.size.height - caretExt
                 }
             } else if mag.type == TextMagnifierType.ranged {
-                if center.y > mag.bounds.size.height {
-                    center.y = mag.bounds.size.height
+                if center.y > bounds.size.height - mag.bounds.size.height {
+                    center.y = bounds.size.height - mag.bounds.size.height
                 }
             }
         } else if 5 < degree && degree < 7 {
@@ -341,7 +341,7 @@ import UIKit
                 }
             case TextDirection.right:
                 if mag.type == TextMagnifierType.caret {
-                    if center.x + mag.bounds.size.height / 2 > keyboardFrame.minX {
+                    if center.x + mag.bounds.size.width / 2 > keyboardFrame.minX {
                         center.x = keyboardFrame.minX - mag.bounds.size.width / 2
                     }
                 } else if mag.type == TextMagnifierType.ranged {
@@ -361,7 +361,7 @@ import UIKit
                 }
             case TextDirection.left:
                 if mag.type == TextMagnifierType.caret {
-                    if center.x - mag.bounds.size.height / 2 < keyboardFrame.maxX {
+                    if center.x - mag.bounds.size.width / 2 < keyboardFrame.maxX {
                         center.x = keyboardFrame.maxX + mag.bounds.size.width / 2
                     }
                 } else if mag.type == TextMagnifierType.ranged {

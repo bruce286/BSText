@@ -8,7 +8,7 @@
 import UIKit
 
 /// Immutable shadow configuration that bridges to `TextShadow`.
-public struct BSTextShadowStyle: Equatable, @unchecked Sendable {
+public struct BSTextShadowStyle: Equatable, Hashable, @unchecked Sendable {
     public var color: UIColor?
     public var offset: CGSize
     public var radius: CGFloat
@@ -29,24 +29,56 @@ public struct BSTextShadowStyle: Equatable, @unchecked Sendable {
         self.subShadow = subShadow
     }
 
+    public init(from shadow: TextShadow) {
+        self.color = shadow.color
+        self.offset = shadow.offset
+        self.radius = shadow.radius
+        self.blendMode = shadow.blendMode
+        var children: [BSTextShadowStyle] = []
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(shadow)]
+        var cursor = shadow.subShadow
+        while let node = cursor, visited.insert(ObjectIdentifier(node)).inserted {
+            children.append(BSTextShadowStyle(
+                color: node.color,
+                offset: node.offset,
+                radius: node.radius,
+                blendMode: node.blendMode,
+                subShadow: []
+            ))
+            cursor = node.subShadow
+        }
+        self.subShadow = children
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(color)
+        hasher.combine(offset.width)
+        hasher.combine(offset.height)
+        hasher.combine(radius)
+        hasher.combine(blendMode.rawValue)
+        hasher.combine(subShadow)
+    }
+
     public func toTextShadow() -> TextShadow {
         let shadow = TextShadow()
         shadow.color = color
         shadow.offset = offset
         shadow.radius = radius
         shadow.blendMode = blendMode
-        var cursor: TextShadow = shadow
+        var tail: TextShadow = shadow
         for child in subShadow {
             let next = child.toTextShadow()
-            cursor.subShadow = next
-            cursor = next
+            tail.subShadow = next
+            while let deeper = tail.subShadow {
+                tail = deeper
+            }
         }
         return shadow
     }
 }
 
 /// Immutable underline/strikethrough configuration that bridges to `TextDecoration`.
-public struct BSTextDecorationStyle: Equatable, @unchecked Sendable {
+public struct BSTextDecorationStyle: Equatable, Hashable, @unchecked Sendable {
     public var style: BSTextLineStyleOptions
     public var width: CGFloat?
     public var color: UIColor?
@@ -64,6 +96,13 @@ public struct BSTextDecorationStyle: Equatable, @unchecked Sendable {
         self.shadow = shadow
     }
 
+    public init(from decoration: TextDecoration) {
+        self.style = decoration.styleOptions
+        self.width = decoration.width.map { CGFloat($0.doubleValue) }
+        self.color = decoration.color
+        self.shadow = decoration.shadow.map { BSTextShadowStyle(from: $0) }
+    }
+
     public static let single = BSTextDecorationStyle(style: .single)
 
     public func toTextDecoration() -> TextDecoration {
@@ -77,7 +116,7 @@ public struct BSTextDecorationStyle: Equatable, @unchecked Sendable {
 }
 
 /// Immutable border/pill background configuration that bridges to `TextBorder`.
-public struct BSTextBorderStyle: Equatable, @unchecked Sendable {
+public struct BSTextBorderStyle: Equatable, Hashable, @unchecked Sendable {
     public var lineStyle: BSTextLineStyleOptions
     public var strokeWidth: CGFloat
     public var strokeColor: UIColor?
@@ -105,6 +144,31 @@ public struct BSTextBorderStyle: Equatable, @unchecked Sendable {
         self.insets = insets
         self.lineJoin = lineJoin
         self.shadow = shadow
+    }
+
+    public init(from border: TextBorder) {
+        self.lineStyle = border.lineStyleOptions
+        self.strokeWidth = border.strokeWidth
+        self.strokeColor = border.strokeColor
+        self.fillColor = border.fillColor
+        self.cornerRadius = border.cornerRadius
+        self.insets = border.insets
+        self.lineJoin = border.lineJoin
+        self.shadow = border.shadow.map { BSTextShadowStyle(from: $0) }
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(lineStyle)
+        hasher.combine(strokeWidth)
+        hasher.combine(strokeColor)
+        hasher.combine(fillColor)
+        hasher.combine(cornerRadius)
+        hasher.combine(insets.top)
+        hasher.combine(insets.left)
+        hasher.combine(insets.bottom)
+        hasher.combine(insets.right)
+        hasher.combine(lineJoin.rawValue)
+        hasher.combine(shadow)
     }
 
     public static func fill(
@@ -180,6 +244,9 @@ public struct BSTextHighlightStyle {
     public var userInfo: [AnyHashable: Any]?
     public var onTap: ((BSTextHighlightContext) -> Void)?
     public var onLongPress: ((BSTextHighlightContext) -> Void)?
+    public var font: UIFont?
+    public var strikethrough: BSTextDecorationStyle?
+    public var shadow: BSTextShadowStyle?
 
     public init(
         color: UIColor? = nil,
@@ -189,7 +256,10 @@ public struct BSTextHighlightStyle {
         underline: BSTextDecorationStyle? = nil,
         userInfo: [AnyHashable: Any]? = nil,
         onTap: ((BSTextHighlightContext) -> Void)? = nil,
-        onLongPress: ((BSTextHighlightContext) -> Void)? = nil
+        onLongPress: ((BSTextHighlightContext) -> Void)? = nil,
+        font: UIFont? = nil,
+        strikethrough: BSTextDecorationStyle? = nil,
+        shadow: BSTextShadowStyle? = nil
     ) {
         self.color = color
         self.backgroundColor = backgroundColor
@@ -199,22 +269,37 @@ public struct BSTextHighlightStyle {
         self.userInfo = userInfo
         self.onTap = onTap
         self.onLongPress = onLongPress
+        self.font = font
+        self.strikethrough = strikethrough
+        self.shadow = shadow
     }
 
     public func toTextHighlight() -> TextHighlight {
         let highlight = TextHighlight()
         highlight.color = color
-        if let backgroundColor = backgroundColor {
+        if let backgroundBorder = backgroundBorder {
+            var merged = backgroundBorder
+            if merged.fillColor == nil, let backgroundColor = backgroundColor {
+                merged.fillColor = backgroundColor
+            }
+            highlight.backgroundBorder = merged.toTextBorder()
+        } else if let backgroundColor = backgroundColor {
             highlight.backgroundBorder = BSTextBorderStyle.fill(backgroundColor, cornerRadius: 3).toTextBorder()
         }
         if let border = border {
             highlight.border = border.toTextBorder()
         }
-        if let backgroundBorder = backgroundBorder {
-            highlight.backgroundBorder = backgroundBorder.toTextBorder()
-        }
         if let underline = underline {
             highlight.underline = underline.toTextDecoration()
+        }
+        if let font = font {
+            highlight.font = font
+        }
+        if let strikethrough = strikethrough {
+            highlight.strikethrough = strikethrough.toTextDecoration()
+        }
+        if let shadow = shadow {
+            highlight.shadow = shadow.toTextShadow()
         }
         highlight.userInfo = userInfo as NSDictionary?
         if let onTap = onTap {

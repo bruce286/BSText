@@ -173,6 +173,32 @@ extension TextLayout {
         if line == nil {
             return false
         }
+        if let nsText = text?.string as NSString?, position > 0, position < nsText.length {
+            let seqRange = nsText.rangeOfComposedCharacterSequence(at: position)
+            if seqRange.location < position && position < seqRange.location + seqRange.length {
+                let seqStr = nsText.substring(with: seqRange)
+                let containsEmojiSequenceScalar = seqStr.unicodeScalars.contains { scalar in
+                    let v = scalar.value
+                    return v == 0x200D // ZWJ
+                        || v == 0x20E3 // combining enclosing keycap
+                        || v == 0xFE0E || v == 0xFE0F // variation selectors
+                        || (0x1F1E6...0x1F1FF).contains(v) // regional indicators
+                        || (0x1F3FB...0x1F3FF).contains(v) // skin tone modifiers
+                        || (0x1F300...0x1FAFF).contains(v) // pictographs / emoji
+                        || (0x2600...0x27BF).contains(v)
+                }
+                if containsEmojiSequenceScalar {
+                    let prev = seqRange.location
+                    let next = seqRange.location + seqRange.length
+                    let leftOffset = offset(for: prev, lineIndex: line!.index)
+                    let rightOffset = offset(for: next, lineIndex: line!.index)
+                    if leftOffset != CGFloat.greatestFiniteMagnitude && rightOffset != CGFloat.greatestFiniteMagnitude {
+                        block(min(leftOffset, rightOffset), max(leftOffset, rightOffset), prev, next)
+                        return true
+                    }
+                }
+            }
+        }
         let runs = CTLineGetGlyphRuns(line!.ctLine!)
         let rMax = CFArrayGetCount(runs)
         for r in 0..<rMax {
@@ -277,7 +303,7 @@ extension TextLayout {
         if start.offset == visibleRange.location && start.affinity == TextAffinity.backward {
             start = TextPosition.position(with: start.offset, affinity: TextAffinity.forward)
         }
-        if end.offset == visibleRange.location + visibleRange.length && start.affinity == TextAffinity.forward {
+        if end.offset == visibleRange.location + visibleRange.length && end.affinity == TextAffinity.forward {
             end = TextPosition.position(with: end.offset, affinity: TextAffinity.backward)
         }
         if start != range.start || end != range.end {
@@ -610,10 +636,10 @@ extension TextLayout {
                         }
                     }
                 } else if `left` != CGFloat.greatestFiniteMagnitude {
-                    position = Int(`left`)
+                    position = bindingRange.location
                     finalAffinity = TextAffinity.forward
                 } else if `right` != CGFloat.greatestFiniteMagnitude {
-                    position = Int(`right`)
+                    position = bindingRange.location + bindingRange.length
                     finalAffinity = TextAffinity.backward
                 }
                 finalAffinityDetected = true
@@ -902,13 +928,13 @@ extension TextLayout {
         }
         var direction: UITextLayoutDirection = .right
         if pos!.offset >= line.range.location + line.range.length {
-            if direction.rawValue != (RTL ? 1 : 0) {
+            if !RTL {
                 direction = container.isVerticalForm ? .up : .left
             } else {
                 direction = container.isVerticalForm ? .down : .right
             }
         } else if pos!.offset <= line.range.location {
-            if direction.rawValue != (RTL ? 1 : 0) {
+            if !RTL {
                 direction = container.isVerticalForm ? .down : .right
             } else {
                 direction = container.isVerticalForm ? .up : .left
@@ -1402,6 +1428,90 @@ extension TextLayout {
      @return An array of `TextSelectionRect` objects that encompass the selection.
      If not found, the array is empty.
      */
+    private func _bidiSelectionRects(in line: TextLine, selectionRange: NSRange, isVertical: Bool) -> [TextSelectionRect]? {
+        guard let ctLine = line.ctLine, selectionRange.length > 0 else { return nil }
+        let runs = CTLineGetGlyphRuns(ctLine)
+        let runCount = CFArrayGetCount(runs)
+        guard runCount > 1 else { return nil }
+
+        var hasLTR = false
+        var hasRTL = false
+        for r in 0..<runCount {
+            let run = unsafeBitCast(CFArrayGetValueAtIndex(runs, r), to: CTRun.self)
+            let isRTL = (CTRunGetStatus(run).rawValue & CTRunStatus.rightToLeft.rawValue) != 0
+            if isRTL { hasRTL = true } else { hasLTR = true }
+            if hasLTR && hasRTL { break }
+        }
+        guard hasLTR && hasRTL else { return nil }
+
+        struct Segment {
+            var start: CGFloat
+            var end: CGFloat
+            var isRTL: Bool
+        }
+        var segments: [Segment] = []
+        let selEnd = selectionRange.location + selectionRange.length
+
+        for r in 0..<runCount {
+            let run = unsafeBitCast(CFArrayGetValueAtIndex(runs, r), to: CTRun.self)
+            let runCF = CTRunGetStringRange(run)
+            let interStart = max(selectionRange.location, runCF.location)
+            let interEnd = min(selEnd, runCF.location + runCF.length)
+            guard interStart < interEnd else { continue }
+
+            let isRTL = (CTRunGetStatus(run).rawValue & CTRunStatus.rightToLeft.rawValue) != 0
+            var runPos = CGPoint.zero
+            CTRunGetPositions(run, CFRangeMake(0, 1), &runPos)
+            let runWidth = CGFloat(CTRunGetTypographicBounds(run, CFRangeMake(0, 0), nil, nil, nil))
+            let runMin = runPos.x
+            let runMax = runPos.x + runWidth
+
+            func offsetInsideRun(for stringIndex: Int) -> CGFloat {
+                var secondary: CGFloat = 0
+                let primary = CTLineGetOffsetForStringIndex(ctLine, stringIndex, &secondary)
+                let primaryInRun = (primary >= runMin - 0.5 && primary <= runMax + 0.5)
+                let secondaryInRun = (secondary >= runMin - 0.5 && secondary <= runMax + 0.5)
+                let chosen: CGFloat
+                if primaryInRun && !secondaryInRun {
+                    chosen = primary
+                } else if secondaryInRun && !primaryInRun {
+                    chosen = secondary
+                } else {
+                    chosen = min(max(primary, runMin), runMax)
+                }
+                return isVertical ? (chosen + line.position.y) : (chosen + line.position.x)
+            }
+
+            let o0 = offsetInsideRun(for: interStart)
+            let o1 = offsetInsideRun(for: interEnd)
+            let segStart = min(o0, o1)
+            let segEnd = max(o0, o1)
+            guard segEnd > segStart else { continue }
+            segments.append(Segment(start: segStart, end: segEnd, isRTL: isRTL))
+        }
+        guard !segments.isEmpty else { return nil }
+
+        segments.sort { $0.start < $1.start }
+        var merged: [Segment] = [segments[0]]
+        for seg in segments.dropFirst() {
+            if let last = merged.last, last.isRTL == seg.isRTL, seg.start <= last.end + 0.5 {
+                merged[merged.count - 1].end = max(last.end, seg.end)
+            } else {
+                merged.append(seg)
+            }
+        }
+
+        return merged.map { seg in
+            let rect = TextSelectionRect()
+            rect.rect = isVertical
+                ? CGRect(x: line.bounds.origin.x, y: seg.start, width: line.width, height: seg.end - seg.start)
+                : CGRect(x: seg.start, y: line.bounds.origin.y, width: seg.end - seg.start, height: line.height)
+            rect.isVertical = isVertical
+            rect.writingDirection = seg.isRTL ? .rightToLeft : .leftToRight
+            return rect
+        }
+    }
+
     @objc(selectionRectsForRange:)
     public func selectionRects(for range: TextRange) -> [TextSelectionRect] {
         
@@ -1442,6 +1552,18 @@ extension TextLayout {
         
         if startLine.row == endLine.row {
             // same row
+            if startLineIndex == endLineIndex {
+                let minOffset = min(range.start.offset, range.end.offset)
+                let maxOffset = max(range.start.offset, range.end.offset)
+                if let bidiRects = _bidiSelectionRects(
+                    in: startLine,
+                    selectionRange: NSRange(location: minOffset, length: maxOffset - minOffset),
+                    isVertical: isVertical
+                ) {
+                    rects.append(contentsOf: bidiRects)
+                    return rects
+                }
+            }
             if offsetStart > offsetEnd {
                 TextUtilities.numberSwap(&offsetStart, b: &offsetEnd)
             }

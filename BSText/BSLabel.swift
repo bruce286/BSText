@@ -101,7 +101,13 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             let f = newValue ?? BSLabel._defaultFont
             if _font == f { return }
             _font = f
+            _unscaledTextForDynamicType = nil
             innerText.bs_font = _font
+            if adjustsFontForContentSizeCategory && innerText.length > 0 {
+                _applyDynamicTypeScalingIfNeeded()
+            } else {
+                _attributedText = (innerText.copy() as? NSAttributedString) ?? NSAttributedString(attributedString: innerText)
+            }
             if innerText.length != 0 && !ignoreCommonProperties {
                 if displaysAsynchronously && clearContentsBeforeAsynchronouslyDisplay {
                     _clearContents()
@@ -275,7 +281,10 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
      */
     @objc open var attributedText: NSAttributedString? {
         set {
-            if _attributedText == newValue {
+            if let existing = _attributedText, let incoming = newValue, existing.isEqual(to: incoming) {
+                return
+            }
+            if _attributedText == nil && newValue == nil {
                 return
             }
             _unscaledTextForDynamicType = nil
@@ -587,11 +596,11 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
      Default value is nil.
      See `TextLinePositionModifier` protocol for more information.
      */
-    @objc open weak var linePositionModifier: TextLinePositionModifier? {
+    @objc open var linePositionModifier: TextLinePositionModifier? {
         set {
             if _linePositionModifier === newValue { return }
             
-            _linePositionModifier = newValue
+            _linePositionModifier = newValue?.copy() as? TextLinePositionModifier
             innerContainer.linePositionModifier = _linePositionModifier
             if innerText.length != 0 && !ignoreCommonProperties {
                 if displaysAsynchronously && clearContentsBeforeAsynchronouslyDisplay {
@@ -830,20 +839,17 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     }
     
     private func _clearInnerLayout() {
-        if innerLayout == nil {
+        if innerLayout == nil && shrinkInnerLayout == nil {
             return
         }
-        let layout: TextLayout? = innerLayout
+        let oldLayout = innerLayout
+        let oldShrink = shrinkInnerLayout
         innerLayout = nil
         shrinkInnerLayout = nil
-        BSLabelGetReleaseQueue.async {
-            guard let text = layout?.text else { return }
-            if let c = layout?.attachments?.count, c != 0 {
-                let box = ReleaseBox(text)
-                DispatchQueue.main.async {
-                    _ = (box.value as? NSAttributedString)?.length
-                }
-            }
+        let box = LayoutReleaseBox(layout: oldLayout, shrinkLayout: oldShrink)
+        DispatchQueue.main.async {
+            _ = box.layout
+            _ = box.shrinkLayout
         }
     }
     
@@ -1166,7 +1172,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         _shadowOffset = shadow?.shadowOffset ?? .zero
         
         _shadowBlurRadius = shadow?.shadowBlurRadius ?? 0
-        _attributedText = innerText
+        _attributedText = (innerText.copy() as? NSAttributedString) ?? NSAttributedString(attributedString: innerText)
         _updateOuterLineBreakMode()
     }
     
@@ -1184,6 +1190,15 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     private final class ReleaseBox: @unchecked Sendable {
         let value: AnyObject
         init(_ value: AnyObject) { self.value = value }
+    }
+
+    private final class LayoutReleaseBox: @unchecked Sendable {
+        let layout: TextLayout?
+        let shrinkLayout: TextLayout?
+        init(layout: TextLayout?, shrinkLayout: TextLayout?) {
+            self.layout = layout
+            self.shrinkLayout = shrinkLayout
+        }
     }
     
     private func _clearContents() {
@@ -1207,10 +1222,19 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
                 } else if let original = _unscaledTextForDynamicType {
                     innerText = (original.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: original)
                     _unscaledTextForDynamicType = nil
+                    _updateOuterTextProperties()
                 }
                 _setLayoutNeedUpdate()
                 invalidateIntrinsicContentSize()
             }
+        }
+    }
+    
+    /// When `true`, `BSLabel` disables single-element accessibility and exposes contiguous
+    /// plain-text and interactive highlight segments as independent `accessibilityElements`.
+    @objc open var prefersSegmentedAccessibility: Bool = false {
+        didSet {
+            isAccessibilityElement = !prefersSegmentedAccessibility
         }
     }
     
@@ -1220,7 +1244,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     
     private func _initLabel() {
         (layer as? TextAsyncLayer)?.displaysAsynchronously = false
-        layer.contentsScale = TextUtilities.textScreenScale
+        layer.contentsScale = TextUtilities.resolvedDisplayScale(for: self)
         contentMode = .redraw
         
         TextDebugOption.add(self)
@@ -1228,12 +1252,16 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         innerContainer.truncationType = .end
         innerContainer.maximumNumberOfRows = numberOfLines
         
-        isAccessibilityElement = true
+        isAccessibilityElement = !prefersSegmentedAccessibility
         
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (label: BSLabel, _) in
                 // Dark Mode does not alter glyph metrics or line breaks: redraw only.
                 label._redrawRequestCount += 1
+                label._setLayoutNeedRedraw()
+            }
+            registerForTraitChanges([UITraitDisplayScale.self]) { (label: BSLabel, _) in
+                label.layer.contentsScale = TextUtilities.resolvedDisplayScale(for: label)
                 label._setLayoutNeedRedraw()
             }
             registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (label: BSLabel, _) in
@@ -1256,23 +1284,40 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         let fullRange = NSRange(location: 0, length: scaled.length)
         scaled.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
             guard let font = value as? UIFont else { return }
-            let metrics: UIFontMetrics
+            let scaledFont: UIFont
             if let textStyle = font.fontDescriptor.object(forKey: .textStyle) as? UIFont.TextStyle {
-                metrics = UIFontMetrics(forTextStyle: textStyle)
+                let preferred = UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traitCollection)
+                let symbolicTraits = font.fontDescriptor.symbolicTraits
+                if !symbolicTraits.isEmpty, let styledDescriptor = preferred.fontDescriptor.withSymbolicTraits(symbolicTraits) {
+                    scaledFont = UIFont(descriptor: styledDescriptor, size: preferred.pointSize)
+                } else {
+                    scaledFont = preferred
+                }
             } else {
-                metrics = UIFontMetrics.default
+                let baseFont = UIFont(descriptor: font.fontDescriptor, size: font.pointSize)
+                scaledFont = UIFontMetrics.default.scaledFont(for: baseFont, compatibleWith: traitCollection)
             }
-            let baseFont = UIFont(descriptor: font.fontDescriptor, size: font.pointSize)
-            let scaledFont = metrics.scaledFont(for: baseFont, compatibleWith: traitCollection)
             scaled.addAttribute(.font, value: scaledFont, range: range)
         }
         innerText = scaled
+        _updateOuterTextProperties()
+    }
+    
+    open override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            layer.contentsScale = TextUtilities.resolvedDisplayScale(for: self)
+        }
     }
     
     open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         guard #unavailable(iOS 17.0) else { return }
         guard let previous = previousTraitCollection else { return }
+        if traitCollection.displayScale != previous.displayScale {
+            layer.contentsScale = TextUtilities.resolvedDisplayScale(for: self)
+            _setLayoutNeedRedraw()
+        }
         if traitCollection.hasDifferentColorAppearance(comparedTo: previous) {
             _redrawRequestCount += 1
             _setLayoutNeedRedraw()
@@ -1433,6 +1478,35 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         }
     }
     
+    private func _accessibleHighlightTitle(for highlight: TextHighlight, in sourceText: NSAttributedString, range: NSRange) -> String? {
+        let raw = (sourceText.string as NSString).substring(with: range)
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty {
+            return raw
+        }
+        if let plain = sourceText.bs_plainText(for: range)?
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines), !plain.isEmpty {
+            return plain
+        }
+        if let userLabel = highlight.userInfo?["accessibilityLabel"] as? String, !userLabel.isEmpty {
+            return userLabel
+        }
+        var attachmentLabel: String?
+        sourceText.enumerateAttribute(NSAttributedString.Key(rawValue: TextAttribute.textAttachmentAttributeName), in: range, options: []) { value, _, stop in
+            guard let attachment = value as? TextAttachment else { return }
+            if let view = attachment.content as? UIView, let label = view.accessibilityLabel, !label.isEmpty {
+                attachmentLabel = label
+                stop.pointee = true
+            } else if let obj = attachment.content as? NSObject, let label = obj.accessibilityLabel, !label.isEmpty {
+                attachmentLabel = label
+                stop.pointee = true
+            }
+        }
+        return attachmentLabel
+    }
+    
     /// Exposes interactive `TextHighlight` ranges as VoiceOver custom actions.
     override open var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
         get {
@@ -1441,12 +1515,12 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             var actions = super.accessibilityCustomActions ?? []
             let fullRange = NSRange(location: 0, length: sourceText.length)
             sourceText.enumerateAttribute(.bsHighlight, in: fullRange, options: []) { [weak self] value, range, _ in
-                guard let highlight = value as? TextHighlight,
-                      let action = highlight.tapAction ?? self?.highlightTapAction else {
+                guard let self = self,
+                      let highlight = value as? TextHighlight,
+                      let action = highlight.tapAction ?? self.highlightTapAction,
+                      let title = self._accessibleHighlightTitle(for: highlight, in: sourceText, range: range) else {
                     return
                 }
-                let title = (sourceText.string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty else { return }
                 let custom = UIAccessibilityCustomAction(name: title) { [weak self] _ in
                     guard let self = self else { return false }
                     let rect = self.innerLayout?.rect(for: TextRange.range(with: range)) ?? self.bounds
@@ -1462,6 +1536,51 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         }
     }
     
+    /// Exposes segmented plain-text and interactive highlight elements when `prefersSegmentedAccessibility` is enabled.
+    override open var accessibilityElements: [Any]? {
+        get {
+            guard prefersSegmentedAccessibility else {
+                return super.accessibilityElements
+            }
+            let sourceText = innerLayout?.text ?? innerText
+            guard sourceText.length > 0 else { return [] }
+            let fullRange = NSRange(location: 0, length: sourceText.length)
+            var elements: [UIAccessibilityElement] = []
+            sourceText.enumerateAttribute(.bsHighlight, in: fullRange, options: []) { value, range, _ in
+                let rawRect = self.innerLayout?.rect(for: TextRange.range(with: range)) ?? self.bounds
+                let frameInContainer = self.innerLayout != nil ? self._convertRect(fromLayout: rawRect) : rawRect
+                if let highlight = value as? TextHighlight {
+                    let action = highlight.tapAction ?? self.highlightTapAction
+                    let title = self._accessibleHighlightTitle(for: highlight, in: sourceText, range: range)
+                    let element = BSTextHighlightAccessibilityElement(accessibilityContainer: self) { [weak self] in
+                        guard let self = self, let action = action else { return false }
+                        let rect = self.innerLayout?.rect(for: TextRange.range(with: range)) ?? self.bounds
+                        action(self, sourceText, range, rect)
+                        return true
+                    }
+                    element.accessibilityLabel = title
+                    element.accessibilityTraits = action != nil ? .link : .staticText
+                    element.accessibilityFrameInContainerSpace = frameInContainer.isNull ? self.bounds : frameInContainer
+                    elements.append(element)
+                } else {
+                    let segmentText = (sourceText.string as NSString).substring(with: range)
+                        .replacingOccurrences(of: "\u{FFFC}", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !segmentText.isEmpty else { return }
+                    let element = UIAccessibilityElement(accessibilityContainer: self)
+                    element.accessibilityLabel = segmentText
+                    element.accessibilityTraits = .staticText
+                    element.accessibilityFrameInContainerSpace = frameInContainer.isNull ? self.bounds : frameInContainer
+                    elements.append(element)
+                }
+            }
+            return elements
+        }
+        set {
+            super.accessibilityElements = newValue
+        }
+    }
+    
     // MARK: - NSCoding
     
     override open func encode(with aCoder: NSCoder) {
@@ -1474,13 +1593,13 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         super.init(coder: aDecoder)
         _initLabel()
         
-        if let innerContainer = aDecoder.decodeObject(forKey: "innerContainer") as? TextContainer {
+        if let innerContainer = aDecoder.decodeObject(of: TextContainer.self, forKey: "innerContainer") {
             self.innerContainer = innerContainer
         } else {
             self.innerContainer.size = bounds.size
         }
         _updateOuterContainerProperties()
-        self.attributedText = aDecoder.decodeObject(forKey: "attributedText") as? NSAttributedString
+        self.attributedText = aDecoder.decodeObject(of: TextUnarchiver.allowedClassesSnapshot(), forKey: "attributedText") as? NSAttributedString
         _setLayoutNeedUpdate()
     }
     
@@ -1787,5 +1906,19 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         }
         
         return task
+    }
+}
+
+@MainActor
+fileprivate final class BSTextHighlightAccessibilityElement: UIAccessibilityElement {
+    private let activateHandler: () -> Bool
+
+    init(accessibilityContainer container: Any, activateHandler: @escaping () -> Bool) {
+        self.activateHandler = activateHandler
+        super.init(accessibilityContainer: container)
+    }
+
+    override func accessibilityActivate() -> Bool {
+        return activateHandler()
     }
 }

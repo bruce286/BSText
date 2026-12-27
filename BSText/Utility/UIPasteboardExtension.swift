@@ -11,10 +11,6 @@ import UIKit
 import UniformTypeIdentifiers
 #endif
 
-#if canImport(YYImage)
-import YYImage
-#endif
-
 private enum PasteboardUTType {
     static var png: String {
         if #available(iOS 14.0, *) { return UTType.png.identifier }
@@ -150,28 +146,10 @@ extension UIPasteboard {
 
                 if let anImage = simpleImage {
                     newItems.append(["com.apple.uikit.image": anImage])
-                }
-                
-                #if canImport(YYImage)
-                // save animated image
-                if let imageView = attachment.content as? UIImageView,
-                   let image = Thread.isMainThread ? MainActor.assumeIsolated { imageView.image } : nil,
-                   image is YYImage,
-                   let data = image.value(forKey: "animatedImageData") as? Data {
-                    let type = image.value(forKey: "animatedImageType") as? UInt ?? 0
-                    switch type {
-                    case YYImageType.GIF.rawValue:
-                        newItems.append([PasteboardUTType.gif: data])
-                    case YYImageType.PNG.rawValue:
-                        // APNG
-                        newItems.append([PasteboardUTType.png: data])
-                    case YYImageType.webP.rawValue:
-                        newItems.append([PasteboardUTType.webP: data])
-                    default:
-                        break
+                    if let entry = BSTextImagePipeline.shared.loader.animatedImagePasteboardData(for: anImage) {
+                        newItems.append([entry.pasteboardType: entry.data])
                     }
                 }
-                #endif
             })
             self.items = newItems
         }

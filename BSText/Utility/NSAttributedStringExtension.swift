@@ -602,7 +602,7 @@ extension NSAttributedString {
     @objc(bs_attributesAtIndex:)
     public func bs_attributes(at index: Int) -> [NSAttributedString.Key : Any]? {
         
-        if index > self.length || self.length == 0 {
+        if index < 0 || index > self.length || self.length == 0 {
             return nil
         }
         var idx = index
@@ -630,7 +630,7 @@ extension NSAttributedString {
         if attributeName == nil {
             return nil
         }
-        if index > length || length == 0 {
+        if index < 0 || index > length || length == 0 {
             return nil
         }
         var idx = index
@@ -767,8 +767,8 @@ extension NSAttributedString {
     
     @objc(bs_verticalGlyphFormAtIndex:)
     public func bs_verticalGlyphForm(at index: Int) -> Bool {
-        let num = bs_attribute(NSAttributedString.Key.verticalGlyphForm, at: index) as? Int
-        return num != 0
+        let num = bs_attribute(NSAttributedString.Key.verticalGlyphForm, at: index) as? NSNumber
+        return (num?.intValue ?? 0) != 0
     }
     
     @objc(bs_languageAtIndex:)
@@ -1041,7 +1041,12 @@ extension NSAttributedString {
      */
     @objc(bs_plainTextForRange:)
     public func bs_plainText(for range: NSRange) -> String? {
-        if range.location == NSNotFound || range.length == NSNotFound {
+        guard range.location != NSNotFound,
+              range.length != NSNotFound,
+              range.location >= 0,
+              range.length >= 0,
+              range.location <= self.length,
+              range.length <= self.length - range.location else {
             return nil
         }
         var result = ""
@@ -1377,7 +1382,7 @@ extension NSMutableAttributedString {
         guard let n = name else {
             return
         }
-        if let aValue = value {
+        if let aValue = value, !(aValue is NSNull) {
             addAttribute(n, value: aValue, range: range)
         } else {
             removeAttribute(n, range: range)
@@ -1916,414 +1921,161 @@ extension NSMutableAttributedString {
         bs_set(attribute: NSAttributedString.Key.paragraphStyle, value: paragraphStyle, range: range)
     }
     
-    @objc(bs_setAlignment:range:)
-    public func bs_set(alignment: NSTextAlignment, range: NSRange) {
-        
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.alignment == alignment {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
+    private func _bs_mutateParagraphStyle(in range: NSRange, _ mutate: (NSMutableParagraphStyle) -> Bool) {
+        enumerateAttribute(.paragraphStyle, in: range, options: []) { valuein, subRange, _ in
+            let base: NSParagraphStyle
+            if let rawStyle = valuein {
+                if CFGetTypeID(rawStyle as CFTypeRef) == CTParagraphStyleGetTypeID() {
+                    base = NSParagraphStyle.bs_styleWith(ctStyle: rawStyle as! CTParagraphStyle)
+                } else if let nsStyle = rawStyle as? NSParagraphStyle {
+                    base = nsStyle
                 } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
+                    base = NSParagraphStyle.default
                 }
             } else {
-                if NSParagraphStyle.default.alignment == alignment {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
+                base = NSParagraphStyle.default
             }
-            style?.alignment = alignment
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+            guard let style = base.mutableCopy() as? NSMutableParagraphStyle else { return }
+            if mutate(style) {
+                self.bs_set(paragraphStyle: style, range: subRange)
+            }
+        }
+    }
+
+    @objc(bs_setAlignment:range:)
+    public func bs_set(alignment: NSTextAlignment, range: NSRange) {
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.alignment == alignment { return false }
+            style.alignment = alignment
+            return true
+        }
     }
     
     @objc(bs_setBaseWritingDirection:range:)
     public func bs_set(baseWritingDirection: NSWritingDirection, range: NSRange) {
-        
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.baseWritingDirection == baseWritingDirection {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.baseWritingDirection == baseWritingDirection {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.baseWritingDirection = baseWritingDirection
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.baseWritingDirection == baseWritingDirection { return false }
+            style.baseWritingDirection = baseWritingDirection
+            return true
+        }
     }
     
     @objc(bs_setLineSpacing:range:)
     public func bs_set(lineSpacing: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.lineSpacing == lineSpacing {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.lineSpacing == lineSpacing {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.lineSpacing = lineSpacing
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.lineSpacing == lineSpacing { return false }
+            style.lineSpacing = lineSpacing
+            return true
+        }
     }
     
     @objc(bs_setParagraphSpacing:range:)
     public func bs_set(paragraphSpacing: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.paragraphSpacing == paragraphSpacing {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.paragraphSpacing == paragraphSpacing {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.paragraphSpacing = paragraphSpacing
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.paragraphSpacing == paragraphSpacing { return false }
+            style.paragraphSpacing = paragraphSpacing
+            return true
+        }
     }
     
     @objc(bs_setParagraphSpacingBefore:range:)
     public func bs_set(paragraphSpacingBefore: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.paragraphSpacingBefore == paragraphSpacingBefore {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.paragraphSpacingBefore == paragraphSpacingBefore {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.paragraphSpacingBefore = paragraphSpacingBefore
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.paragraphSpacingBefore == paragraphSpacingBefore { return false }
+            style.paragraphSpacingBefore = paragraphSpacingBefore
+            return true
+        }
     }
     
     @objc(bs_setFirstLineHeadIndent:range:)
     public func bs_set(firstLineHeadIndent: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.firstLineHeadIndent == firstLineHeadIndent {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.firstLineHeadIndent == firstLineHeadIndent {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.firstLineHeadIndent = firstLineHeadIndent
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.firstLineHeadIndent == firstLineHeadIndent { return false }
+            style.firstLineHeadIndent = firstLineHeadIndent
+            return true
+        }
     }
     
     @objc(bs_setHeadIndent:range:)
     public func bs_set(headIndent: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.headIndent == headIndent {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.headIndent == headIndent {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.headIndent = headIndent
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.headIndent == headIndent { return false }
+            style.headIndent = headIndent
+            return true
+        }
     }
     
     @objc(bs_setTailIndent:range:)
     public func bs_set(tailIndent: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.tailIndent == tailIndent {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.tailIndent == tailIndent {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.tailIndent = tailIndent
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.tailIndent == tailIndent { return false }
+            style.tailIndent = tailIndent
+            return true
+        }
     }
     
     @objc(bs_setLineBreakMode:range:)
     public func bs_set(lineBreakMode: NSLineBreakMode, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.lineBreakMode == lineBreakMode {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.lineBreakMode == lineBreakMode {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.lineBreakMode = lineBreakMode
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.lineBreakMode == lineBreakMode { return false }
+            style.lineBreakMode = lineBreakMode
+            return true
+        }
     }
     
     @objc(bs_setMinimumLineHeight:range:)
     public func bs_set(minimumLineHeight: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.minimumLineHeight == minimumLineHeight {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.minimumLineHeight == minimumLineHeight {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.minimumLineHeight = minimumLineHeight
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.minimumLineHeight == minimumLineHeight { return false }
+            style.minimumLineHeight = minimumLineHeight
+            return true
+        }
     }
     
     @objc(bs_setMaximumLineHeight:range:)
     public func bs_set(maximumLineHeight: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.maximumLineHeight == maximumLineHeight {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.maximumLineHeight == maximumLineHeight {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.maximumLineHeight = maximumLineHeight
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.maximumLineHeight == maximumLineHeight { return false }
+            style.maximumLineHeight = maximumLineHeight
+            return true
+        }
     }
     
     @objc(bs_setLineHeightMultiple:range:)
     public func bs_set(lineHeightMultiple: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.lineHeightMultiple == lineHeightMultiple {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.lineHeightMultiple == lineHeightMultiple {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.lineHeightMultiple = lineHeightMultiple
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.lineHeightMultiple == lineHeightMultiple { return false }
+            style.lineHeightMultiple = lineHeightMultiple
+            return true
+        }
     }
     
     @objc(bs_setHyphenationFactor:range:)
     public func bs_set(hyphenationFactor: Float, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.hyphenationFactor == hyphenationFactor {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.hyphenationFactor == hyphenationFactor {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.hyphenationFactor = hyphenationFactor
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.hyphenationFactor == hyphenationFactor { return false }
+            style.hyphenationFactor = hyphenationFactor
+            return true
+        }
     }
     
     @objc(bs_setDefaultTabInterval:range:)
     public func bs_set(defaultTabInterval: CGFloat, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.defaultTabInterval == defaultTabInterval {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.defaultTabInterval == defaultTabInterval {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            style?.defaultTabInterval = defaultTabInterval
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.defaultTabInterval == defaultTabInterval { return false }
+            style.defaultTabInterval = defaultTabInterval
+            return true
+        }
     }
     
     @objc(bs_setTabStops:range:)
     public func bs_set(tabStops: [NSTextTab]?, range: NSRange) {
-        enumerateAttribute(.paragraphStyle, in: range, options: [], using: { valuein, subRange, stop in
-            var style: NSMutableParagraphStyle? = nil
-            if var value = valuein as? NSParagraphStyle {
-                if CFGetTypeID(value) == CTParagraphStyleGetTypeID() {
-                    value = NSParagraphStyle.bs_styleWith(ctStyle: value as! CTParagraphStyle)
-                }
-                if value.tabStops == tabStops {
-                    return
-                }
-                if let mutable = value as? NSMutableParagraphStyle {
-                    style = mutable
-                } else {
-                    style = value.mutableCopy() as? NSMutableParagraphStyle
-                }
-            } else {
-                if NSParagraphStyle.default.tabStops == tabStops {
-                    return
-                }
-                style = NSParagraphStyle.default.mutableCopy() as? NSMutableParagraphStyle
-            }
-            if let aStops = tabStops {
-                style?.tabStops = aStops
-            }
-            self.bs_set(paragraphStyle: style, range: subRange)
-        })
+        let target = tabStops ?? []
+        _bs_mutateParagraphStyle(in: range) { style in
+            if style.tabStops == target { return false }
+            style.tabStops = target
+            return true
+        }
     }
     
     @objc(bs_setSuperscript:range:)
@@ -2577,7 +2329,8 @@ extension NSMutableAttributedString {
         
         let clear = UIColor.clear
         regex?.enumerateMatches(in: str, options: [], range: NSRange(location: 0, length: str.utf16.count), using: { result, flags, stop in
-            self.bs_set(color: clear, range: (result?.range)!)
+            guard let r = result?.range else { return }
+            self.bs_set(color: clear, range: r)
         })
     }
     

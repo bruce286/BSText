@@ -60,7 +60,7 @@ fileprivate func TextAsyncLayerGetDisplayQueue() -> DispatchQueue {
 public class TextAsyncLayer: CALayer {
     
     /// Whether the render code is executed in background. Default is YES.
-    @objc public var displaysAsynchronously = false
+    @objc public var displaysAsynchronously = true
     
     /// Whether the backing renderer may use extended color range (P3 / 16bpc). Default is false to save memory.
     @objc public var prefersExtendedRange = false
@@ -70,6 +70,33 @@ public class TextAsyncLayer: CALayer {
     /// Cancels any in-flight asynchronous display task without disabling asynchronous display.
     @objc public func cancelAsyncDisplay() {
         _cancelAsyncDisplay()
+    }
+
+    /// Computes an effective backing scale clamped to avoid oversized bitmap allocations / OOM.
+    internal static func clampedRenderScale(
+        for size: CGSize,
+        requestedScale: CGFloat,
+        maxPixels: CGFloat = 16_777_216,
+        maxDimension: CGFloat = 8_192
+    ) -> CGFloat {
+        let baseScale = max(requestedScale.isFinite ? requestedScale : 1, 0.01)
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            return baseScale
+        }
+        let pixelWidth = size.width * baseScale
+        let pixelHeight = size.height * baseScale
+        let pixelArea = pixelWidth * pixelHeight
+        var factor: CGFloat = 1
+        if pixelWidth > maxDimension {
+            factor = min(factor, maxDimension / pixelWidth)
+        }
+        if pixelHeight > maxDimension {
+            factor = min(factor, maxDimension / pixelHeight)
+        }
+        if pixelArea > maxPixels {
+            factor = min(factor, sqrt(maxPixels / pixelArea))
+        }
+        return max(baseScale * factor, 0.01)
     }
     
     // MARK: - Override
@@ -128,6 +155,7 @@ public class TextAsyncLayer: CALayer {
             task = nil
         }
         if task?.display == nil {
+            sentinel.increase()
             task?.willDisplay?(self)
             contents = nil
             task?.didDisplay?(self, true)
@@ -147,6 +175,7 @@ public class TextAsyncLayer: CALayer {
             let tmpPrefersExtendedRange: Bool = self.prefersExtendedRange
             let tmpbackgroundColor = (tmpopaque && self.backgroundColor != nil) ? self.backgroundColor! : nil
             if size.width < 1 || size.height < 1 {
+                sentinel.increase()
                 _ = self.contents
                 self.contents = nil
                 task?.didDisplay?(self, true)
@@ -158,6 +187,7 @@ public class TextAsyncLayer: CALayer {
             let displayBlock = task?.display
             let didDisplayBlock = task?.didDisplay
             let taskSnapshot = DisplayTaskSnapshot(display: displayBlock, didDisplay: didDisplayBlock)
+            let effectiveScale = TextAsyncLayer.clampedRenderScale(for: size, requestedScale: scale)
             TextAsyncLayerGetDisplayQueue().async {
                 if isCancelled() {
                     DispatchQueue.main.async {
@@ -167,7 +197,7 @@ public class TextAsyncLayer: CALayer {
                     return
                 }
                 let format = UIGraphicsImageRendererFormat()
-                format.scale = scale
+                format.scale = effectiveScale
                 format.opaque = tmpopaque
                 format.preferredRange = tmpPrefersExtendedRange ? .automatic : .standard
                 let renderer = UIGraphicsImageRenderer(size: size, format: format)
@@ -221,7 +251,7 @@ public class TextAsyncLayer: CALayer {
                 return
             }
             let format = UIGraphicsImageRendererFormat()
-            format.scale = contentsScale
+            format.scale = TextAsyncLayer.clampedRenderScale(for: size, requestedScale: contentsScale)
             format.opaque = self.isOpaque
             format.preferredRange = self.prefersExtendedRange ? .automatic : .standard
             let renderer = UIGraphicsImageRenderer(size: size, format: format)

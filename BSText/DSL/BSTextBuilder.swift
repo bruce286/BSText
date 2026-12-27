@@ -31,9 +31,6 @@ public struct BSTextBuilderBuffer {
 
     public init(capacity: Int = 0) {
         self.storage = NSMutableAttributedString()
-        if capacity > 0 {
-            storage.mutableString.append("")
-        }
     }
 
     public mutating func append(_ string: String, attributes: [NSAttributedString.Key: Any] = [:]) {
@@ -125,14 +122,27 @@ public struct BSTextBuilderSpan: BSTextComponent {
         self.paragraphMutations = paragraphMutations
     }
 
+    private static func clonedAttributes(_ attributes: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+        guard !attributes.isEmpty else { return attributes }
+        var cloned = [NSAttributedString.Key: Any](minimumCapacity: attributes.count)
+        for (key, value) in attributes {
+            if let copyable = value as? NSCopying {
+                cloned[key] = copyable.copy()
+            } else {
+                cloned[key] = value
+            }
+        }
+        return cloned
+    }
+
     public func write(into buffer: inout BSTextBuilderBuffer) {
         let start = buffer.storage.length
         switch source {
         case .string(let str):
             guard !str.isEmpty else { return }
-            var finalAttrs = attributes
+            var finalAttrs = Self.clonedAttributes(attributes)
             if !paragraphMutations.isEmpty {
-                let style = (finalAttrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+                let style = bsMutableParagraphStyle(from: finalAttrs[.paragraphStyle])
                 for mutate in paragraphMutations { mutate(style) }
                 finalAttrs[.paragraphStyle] = style
             }
@@ -142,11 +152,11 @@ public struct BSTextBuilderSpan: BSTextComponent {
             buffer.append(attr)
             let range = NSRange(location: start, length: attr.length)
             if !attributes.isEmpty {
-                buffer.storage.addAttributes(attributes, range: range)
+                buffer.storage.addAttributes(Self.clonedAttributes(attributes), range: range)
             }
             if !paragraphMutations.isEmpty {
                 buffer.storage.enumerateAttribute(.paragraphStyle, in: range, options: []) { existing, subRange, _ in
-                    let style = (existing as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+                    let style = bsMutableParagraphStyle(from: existing)
                     for mutate in paragraphMutations { mutate(style) }
                     buffer.storage.addAttribute(.paragraphStyle, value: style, range: subRange)
                 }
@@ -372,6 +382,18 @@ public enum BSTextBuilder {
 }
 
 /// Declarative rich-text builder backed by a single `BSTextBuilderBuffer`.
+private func bsMutableParagraphStyle(from existing: Any?) -> NSMutableParagraphStyle {
+    if let raw = existing {
+        if CFGetTypeID(raw as CFTypeRef) == CTParagraphStyleGetTypeID() {
+            return (NSParagraphStyle.bs_styleWith(ctStyle: raw as! CTParagraphStyle).mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        }
+        if let nsStyle = raw as? NSParagraphStyle {
+            return (nsStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        }
+    }
+    return NSMutableParagraphStyle()
+}
+
 public struct BSAttributedText: BSTextComponent {
     private let components: [BSTextComponent]
     private var defaultAttributes: [NSAttributedString.Key: Any] = [:]
@@ -428,7 +450,7 @@ public struct BSAttributedText: BSTextComponent {
         }
         if !paragraphMutations.isEmpty {
             buffer.storage.enumerateAttribute(.paragraphStyle, in: range, options: []) { existing, subRange, _ in
-                let style = (existing as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+                let style = bsMutableParagraphStyle(from: existing)
                 for mutate in paragraphMutations { mutate(style) }
                 buffer.storage.addAttribute(.paragraphStyle, value: style, range: subRange)
             }

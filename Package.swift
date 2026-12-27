@@ -36,8 +36,6 @@ let package = Package(
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("UIKit"),
                 .linkedFramework("ImageIO"),
-                .linkedFramework("Accelerate"),
-                .linkedFramework("CoreImage"),
                 .linkedFramework("QuartzCore")
             ]
         ),

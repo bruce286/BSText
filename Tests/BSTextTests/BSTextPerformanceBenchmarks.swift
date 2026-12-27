@@ -14,10 +14,13 @@ final class BSTextPerformanceBenchmarks: XCTestCase {
 
         let options = XCTMeasureOptions()
         options.iterationCount = 5
+        let start = CFAbsoluteTimeGetCurrent()
         measure(metrics: [XCTClockMetric(), XCTMemoryMetric()], options: options) {
             let layout = TextLayout(container: container, text: text)
             XCTAssertNotNil(layout)
         }
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertLessThan(elapsed, 30.0, "10k char cold layout benchmark exceeded safety budget")
     }
 
     func testBenchmark100ItemFeedLayoutUncached() {
@@ -97,6 +100,7 @@ final class BSTextPerformanceBenchmarks: XCTestCase {
 
         let options = XCTMeasureOptions()
         options.iterationCount = 5
+        let start = CFAbsoluteTimeGetCurrent()
         measure(metrics: [XCTClockMetric(), XCTMemoryMetric()], options: options) {
             let doc = (baseText.mutableCopy() as! NSMutableAttributedString)
             let stack = BSTextUndoStack(maximumUndoLevel: 50)
@@ -130,5 +134,54 @@ final class BSTextPerformanceBenchmarks: XCTestCase {
             }
             XCTAssertTrue(current.isEqual(to: expectedFinal))
         }
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertLessThan(elapsed, 30.0, "10k document 50 edits + undo/redo exceeded safety budget")
+    }
+
+    func testBenchmarkConcurrentLayoutCacheHits() {
+        let cache = BSTextLayoutCache(totalCostLimit: 200_000, countLimit: 500)
+        let items: [NSAttributedString] = (0..<50).map { i in
+            NSAttributedString(
+                string: "Concurrent feed item #\(i): cached layout hit benchmark.",
+                attributes: [.font: UIFont.systemFont(ofSize: 15)]
+            )
+        }
+        let container = TextContainer.container(with: CGSize(width: 320, height: 200))
+        for item in items {
+            _ = cache.layout(container: container, text: item, displayScale: 3)
+        }
+
+        let failureBox = BenchmarkFailureCounter()
+        let start = CFAbsoluteTimeGetCurrent()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        measure(metrics: [XCTClockMetric()], options: options) {
+            DispatchQueue.concurrentPerform(iterations: 200) { idx in
+                let item = items[idx % items.count]
+                if cache.layout(container: container, text: item, displayScale: 3) == nil {
+                    failureBox.increment()
+                }
+            }
+        }
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertEqual(failureBox.value, 0)
+        XCTAssertLessThan(elapsed, 15.0, "Concurrent cache hit benchmark exceeded safety budget")
+    }
+}
+
+private final class BenchmarkFailureCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
     }
 }

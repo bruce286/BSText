@@ -253,12 +253,11 @@ public class TextKeyboardManager: NSObject {
         guard let keyboardView = self.keyboardView else {
             return
         }
-        weak let _self = self
         var observer: TextKeyboardViewFrameObserver? = TextKeyboardViewFrameObserver.observerForView(keyboardView)
         if observer == nil {
             observer = TextKeyboardViewFrameObserver()
-            observer?.notifyBlock = { keyboard in
-                _self!._keyboardFrameChanged(keyboard)
+            observer?.notifyBlock = { [weak self] keyboard in
+                self?._keyboardFrameChanged(keyboard)
             }
             observer?.addTo(keyboardView: keyboardView)
         }

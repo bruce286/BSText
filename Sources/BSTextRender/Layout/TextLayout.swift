@@ -63,6 +63,16 @@ public final class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, Se
         var needTruncation = false
         var lineRowsIndex: [Int] = []
         var lineRowsEdge: [RowEdge] = []
+        var cachedSnapshot: BSLayoutSnapshot?
+    }
+
+    private static let snapshotIDCounter = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+    private static func nextSnapshotID() -> UInt64 {
+        snapshotIDCounter.withLock { value in
+            value &+= 1
+            return value
+        }
     }
 
     private let storage = OSAllocatedUnfairLock<Storage>(uncheckedState: Storage())
@@ -240,6 +250,341 @@ public final class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, Se
     package var lineRowsEdge: [RowEdge] {
         get { storage.withLockUnchecked { $0.lineRowsEdge } }
         set { storage.withLockUnchecked { $0.lineRowsEdge = newValue } }
+    }
+
+    /// Immutable `BSLayoutSnapshot` backing this layout (cached on first access when built via legacy path).
+    public var snapshot: BSLayoutSnapshot {
+        if let existing = storage.withLockUnchecked({ $0.cachedSnapshot }) {
+            return existing
+        }
+        let built = _buildSnapshot()
+        storage.withLockUnchecked { $0.cachedSnapshot = built }
+        return built
+    }
+
+    private func _buildSnapshot() -> BSLayoutSnapshot {
+        let s = storage.withLockUnchecked { $0 }
+        let c = s.container ?? TextContainer()
+        let spec = c.toContainerSpec()
+        let insets = spec.insets
+        let textLen = s.text?.length ?? 0
+
+        var lineFragments: [BSLineFragment] = []
+        lineFragments.reserveCapacity(s.lines.count)
+        for line in s.lines {
+            guard let ctLine = line.ctLine else { continue }
+            let localBaseline = CGPoint(x: line.position.x - insets.left, y: line.position.y - insets.top)
+            let localBounds = CGRect(
+                x: line.bounds.origin.x - insets.left,
+                y: line.bounds.origin.y - insets.top,
+                width: line.bounds.size.width,
+                height: line.bounds.size.height
+            )
+            let runs = CTLineGetGlyphRuns(ctLine)
+            let rCount = CFArrayGetCount(runs)
+            var metrics = [BSGlyphRunMetrics]()
+            metrics.reserveCapacity(rCount)
+            for r in 0..<rCount {
+                let run = Unmanaged<CTRun>.fromOpaque(CFArrayGetValueAtIndex(runs, r)).takeUnretainedValue()
+                let cfRange = CTRunGetStringRange(run)
+                var rAsc: CGFloat = 0, rDesc: CGFloat = 0, rLead: CGFloat = 0
+                let rWidth = CGFloat(CTRunGetTypographicBounds(run, CFRangeMake(0, 0), &rAsc, &rDesc, &rLead))
+                var rPos = CGPoint.zero
+                CTRunGetPositions(run, CFRangeMake(0, 1), &rPos)
+                let attrs = CTRunGetAttributes(run) as? [AnyHashable: Any]
+                let attIdx = (attrs?[BSTextAttachmentIndexAttributeName] as? NSNumber)?.intValue
+                let isRTL = (CTRunGetStatus(run).rawValue & CTRunStatus.rightToLeft.rawValue) != 0
+                let runBounds = line.vertical
+                    ? CGRect(x: localBaseline.x + rPos.y - rDesc, y: localBaseline.y + rPos.x, width: rAsc + rDesc, height: rWidth)
+                    : CGRect(x: localBaseline.x + rPos.x, y: localBaseline.y - rPos.y - rAsc, width: rWidth, height: rAsc + rDesc)
+                metrics.append(BSGlyphRunMetrics(
+                    runIndex: r,
+                    localStringRange: BSTextUTF16Range(location: cfRange.location, length: cfRange.length),
+                    typographicBounds: runBounds,
+                    ascent: rAsc,
+                    descent: rDesc,
+                    leading: rLead,
+                    width: rWidth,
+                    attachmentIndex: attIdx,
+                    isRTL: isRTL
+                ))
+            }
+            lineFragments.append(BSLineFragment(
+                localLineIndex: line.index,
+                localRowIndex: line.row,
+                localStringRange: BSTextUTF16Range(line.range),
+                localBaselinePosition: localBaseline,
+                ascent: line.ascent,
+                descent: line.descent,
+                leading: line.leading,
+                width: line.width,
+                trailingWhitespaceWidth: line.trailingWhitespaceWidth,
+                firstGlyphPosition: 0,
+                localBounds: localBounds,
+                isVertical: line.vertical,
+                runMetrics: metrics,
+                ctLine: BSImmutableCTLine(ctLine)
+            ))
+        }
+
+        let para = BSParagraphFragment(
+            paragraphIndex: 0,
+            stringRange: BSTextUTF16Range(location: 0, length: textLen),
+            originY: 0,
+            height: max(0, s.textBoundingRect.height),
+            startLineIndex: 0,
+            startRowIndex: 0,
+            contentFingerprint: 0,
+            isWholeContainerFallback: true,
+            lines: lineFragments
+        )
+
+        var truncatedFragment: BSLineFragment? = nil
+        if let truncLine = s.truncatedLine, let ctLine = truncLine.ctLine {
+            let localBaseline = CGPoint(x: truncLine.position.x - insets.left, y: truncLine.position.y - insets.top)
+            let localBounds = CGRect(
+                x: truncLine.bounds.origin.x - insets.left,
+                y: truncLine.bounds.origin.y - insets.top,
+                width: truncLine.bounds.size.width,
+                height: truncLine.bounds.size.height
+            )
+            truncatedFragment = BSLineFragment(
+                localLineIndex: truncLine.index,
+                localRowIndex: truncLine.row,
+                localStringRange: BSTextUTF16Range(truncLine.range),
+                localBaselinePosition: localBaseline,
+                ascent: truncLine.ascent,
+                descent: truncLine.descent,
+                leading: truncLine.leading,
+                width: truncLine.width,
+                trailingWhitespaceWidth: truncLine.trailingWhitespaceWidth,
+                firstGlyphPosition: 0,
+                localBounds: localBounds,
+                isVertical: truncLine.vertical,
+                runMetrics: [],
+                ctLine: BSImmutableCTLine(ctLine)
+            )
+        }
+
+        var flags: BSLayoutDrawFlags = []
+        if s.needDrawText { flags.insert(.hasText) }
+        if s.containsHighlight { flags.insert(.hasHighlight) }
+        if s.needDrawBlockBorder { flags.insert(.hasBlockBorder) }
+        if s.needDrawBackgroundBorder { flags.insert(.hasBackgroundBorder) }
+        if s.needDrawShadow { flags.insert(.hasShadow) }
+        if s.needDrawUnderline { flags.insert(.hasUnderline) }
+        if s.needDrawAttachment { flags.insert(.hasAttachment) }
+        if s.needDrawInnerShadow { flags.insert(.hasInnerShadow) }
+        if s.needDrawStrikethrough { flags.insert(.hasStrikethrough) }
+        if s.needDrawBorder { flags.insert(.hasBorder) }
+
+        var attPlacements = [BSAttachmentPlacement]()
+        if let atts = s.attachments, let ranges = s.attachmentRanges, let rects = s.attachmentRects {
+            let count = min(atts.count, min(ranges.count, rects.count))
+            for i in 0..<count {
+                let nsRange = ranges[i].rangeValue
+                let spec = s.text.flatMap { t in
+                    nsRange.location >= 0 && nsRange.location < t.length
+                        ? t.attribute(.bsAttachmentSpec, at: nsRange.location, effectiveRange: nil) as? BSAttachmentSpec
+                        : nil
+                }
+                attPlacements.append(BSAttachmentPlacement(
+                    id: spec?.id,
+                    attachmentIndex: i,
+                    stringRange: BSTextUTF16Range(nsRange),
+                    rect: rects[i].cgRectValue,
+                    spec: spec
+                ))
+            }
+        }
+
+        let estimatedCost = max(256, textLen * 2 + lineFragments.count * 256)
+        return BSLayoutSnapshot(
+            id: Self.nextSnapshotID(),
+            container: spec,
+            metrics: BSTextRenderContext(displayScale: TextUtilities.textScreenScale),
+            textLength: textLen,
+            paragraphs: [para],
+            textBoundingRect: s.textBoundingRect,
+            textBoundingSize: s.textBoundingSize,
+            visibleRange: BSTextUTF16Range(s.visibleRange),
+            lineCount: s.lines.count,
+            rowCount: s.rowCount,
+            needTruncation: s.needTruncation,
+            truncatedLine: truncatedFragment,
+            truncatedLineParagraphOffset: CGPoint(x: insets.left, y: insets.top),
+            drawFlags: flags,
+            attachments: attPlacements,
+            highlights: [],
+            estimatedByteCost: estimatedCost
+        )
+    }
+
+    /// Projects an already-computed `BSLayoutSnapshot` into a `TextLayout` without invoking `CTFramesetter`.
+    package convenience init?(
+        snapshot: BSLayoutSnapshot,
+        container: TextContainer,
+        text: NSAttributedString,
+        range: NSRange
+    ) {
+        guard let containerCopy = container.copy() as? TextContainer,
+              let textCopy = text.copy() as? NSAttributedString else {
+            return nil
+        }
+        containerCopy.readonly = true
+        self.init(container: containerCopy)
+
+        var attachmentTable: [TextAttachment] = []
+        if textCopy.length > 0 {
+            textCopy.enumerateAttribute(.bsAttachment, in: NSRange(location: 0, length: textCopy.length), options: []) { value, _, _ in
+                if let att = value as? TextAttachment {
+                    attachmentTable.append(att)
+                }
+            }
+        }
+
+        let insets = snapshot.container.insets
+        let isVertical = snapshot.container.isVerticalForm
+        var lines_ = [TextLine]()
+        lines_.reserveCapacity(snapshot.lineCount)
+        var lineIndex = 0
+        for para in snapshot.paragraphs {
+            let ctOffset = para.ctStringOffset()
+            for frag in para.lines {
+                let globalPos = para.globalBaselinePosition(for: frag, insets: insets)
+                let line = TextLine.lineWith(
+                    ctLine: frag.ctLine.ctLine,
+                    position: globalPos,
+                    vertical: frag.isVertical,
+                    attachments: attachmentTable.isEmpty ? nil : attachmentTable,
+                    ctStringOffset: ctOffset
+                )
+                line.index = lineIndex
+                line.row = para.startRowIndex + frag.localRowIndex
+                lines_.append(line)
+                lineIndex += 1
+            }
+        }
+
+        var truncatedLine_: TextLine? = nil
+        if let truncFrag = snapshot.truncatedLine {
+            let lastParaOffset = snapshot.paragraphs.last?.ctStringOffset() ?? 0
+            let pos = CGPoint(
+                x: snapshot.truncatedLineParagraphOffset.x + truncFrag.localBaselinePosition.x,
+                y: snapshot.truncatedLineParagraphOffset.y + truncFrag.localBaselinePosition.y
+            )
+            let tLine = TextLine.lineWith(
+                ctLine: truncFrag.ctLine.ctLine,
+                position: pos,
+                vertical: truncFrag.isVertical,
+                attachments: attachmentTable.isEmpty ? nil : attachmentTable,
+                ctStringOffset: lastParaOffset
+            )
+            tLine.index = max(0, lines_.count - 1)
+            tLine.row = max(0, snapshot.rowCount - 1)
+            truncatedLine_ = tLine
+        }
+
+        var rowCount_ = snapshot.rowCount
+        if rowCount_ == 0 && !lines_.isEmpty {
+            rowCount_ = (lines_.last?.row ?? 0) + 1
+        }
+        var lineRowsEdge_ = Array(repeating: RowEdge(head: 0, foot: 0), count: rowCount_)
+        var lineRowsIndex_ = Array(repeating: 0, count: rowCount_)
+        if rowCount_ > 0 && !lines_.isEmpty {
+            var lastRowIdx = -1
+            var lastHead: CGFloat = 0
+            var lastFoot: CGFloat = 0
+            for (i, line) in lines_.enumerated() {
+                let rect = line.bounds
+                if line.row != lastRowIdx {
+                    if lastRowIdx >= 0 && lastRowIdx < rowCount_ {
+                        lineRowsEdge_[lastRowIdx] = RowEdge(head: lastHead, foot: lastFoot)
+                    }
+                    lastRowIdx = line.row
+                    if lastRowIdx < rowCount_ {
+                        lineRowsIndex_[lastRowIdx] = i
+                    }
+                    if isVertical {
+                        lastHead = rect.origin.x + rect.size.width
+                        lastFoot = lastHead - rect.size.width
+                    } else {
+                        lastHead = rect.origin.y
+                        lastFoot = lastHead + rect.size.height
+                    }
+                } else {
+                    if isVertical {
+                        lastHead = max(lastHead, rect.origin.x + rect.size.width)
+                        lastFoot = min(lastFoot, rect.origin.x)
+                    } else {
+                        lastHead = min(lastHead, rect.origin.y)
+                        lastFoot = max(lastFoot, rect.origin.y + rect.size.height)
+                    }
+                }
+            }
+            if lastRowIdx >= 0 && lastRowIdx < rowCount_ {
+                lineRowsEdge_[lastRowIdx] = RowEdge(head: lastHead, foot: lastFoot)
+            }
+            if rowCount_ > 1 {
+                for i in 1..<rowCount_ {
+                    let mid = (lineRowsEdge_[i - 1].foot + lineRowsEdge_[i].head) * 0.5
+                    lineRowsEdge_[i].head = mid
+                    lineRowsEdge_[i - 1].foot = mid
+                }
+            }
+        }
+
+        var attachments_ = [TextAttachment]()
+        var attachmentRanges_ = [NSValue]()
+        var attachmentRects_ = [NSValue]()
+        var attachmentContentsSet_ = Set<AnyHashable>()
+        for i in 0..<lines_.count {
+            var line = lines_[i]
+            if let t = truncatedLine_, t.index == line.index {
+                line = t
+            }
+            if let atts = line.attachments, !atts.isEmpty {
+                attachments_.append(contentsOf: atts)
+                if let r = line.attachmentRanges { attachmentRanges_.append(contentsOf: r) }
+                if let rc = line.attachmentRects { attachmentRects_.append(contentsOf: rc) }
+                for att in atts {
+                    if let c = att.content as? AnyHashable {
+                        attachmentContentsSet_.insert(c)
+                    }
+                }
+            }
+        }
+
+        let flags = snapshot.drawFlags
+        self.storage.withLockUnchecked { s in
+            s.text = textCopy
+            s.container = containerCopy
+            s.range = range
+            s.lines = lines_
+            s.truncatedLine = truncatedLine_
+            s.attachments = attachments_.isEmpty ? nil : attachments_
+            s.attachmentRanges = attachmentRanges_.isEmpty ? nil : attachmentRanges_
+            s.attachmentRects = attachmentRects_.isEmpty ? nil : attachmentRects_
+            s.attachmentContentsSet = attachmentContentsSet_
+            s.rowCount = rowCount_
+            s.visibleRange = snapshot.visibleRange.nsRange
+            s.textBoundingRect = snapshot.textBoundingRect
+            s.textBoundingSize = snapshot.textBoundingSize
+            s.needTruncation = snapshot.needTruncation
+            s.needDrawText = flags.contains(.hasText)
+            s.containsHighlight = flags.contains(.hasHighlight)
+            s.needDrawBlockBorder = flags.contains(.hasBlockBorder)
+            s.needDrawBackgroundBorder = flags.contains(.hasBackgroundBorder)
+            s.needDrawShadow = flags.contains(.hasShadow)
+            s.needDrawUnderline = flags.contains(.hasUnderline)
+            s.needDrawAttachment = flags.contains(.hasAttachment)
+            s.needDrawInnerShadow = flags.contains(.hasInnerShadow)
+            s.needDrawStrikethrough = flags.contains(.hasStrikethrough)
+            s.needDrawBorder = flags.contains(.hasBorder)
+            s.lineRowsEdge = lineRowsEdge_
+            s.lineRowsIndex = lineRowsIndex_
+            s.cachedSnapshot = snapshot
+        }
     }
 
     private override init() {

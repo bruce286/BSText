@@ -961,6 +961,86 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     package var innerLayout: TextLayout?
     package var _expandState: AnyObject?
     package var _asyncLayoutToken: UInt64 = 0
+    private var _tiledHost: BSTiledLayerHost?
+
+    /// Immutable layout snapshot backing this label (RFC-03).
+    public var layoutSnapshot: BSLayoutSnapshot? {
+        _updateIfNeeded()
+        return innerLayout?.snapshot
+    }
+
+    /// Optional visible viewport rect in label coordinates for native-scale band tiling.
+    public var visibleViewportRect: CGRect?
+
+    /// Updates the visible viewport rectangle used to mount and cancel tile bands on oversized labels.
+    public func updateVisibleViewport(_ rect: CGRect) {
+        visibleViewportRect = rect
+        let renderContext = _currentRenderContext()
+        if case .viewportTiled = BSViewportTiledRenderer.resolveMode(for: bounds.size, context: renderContext) {
+            _updateIfNeeded()
+            _renderTiled(context: renderContext)
+        }
+    }
+
+    private func _currentRenderContext() -> BSTextRenderContext {
+        let base = traitCollection.bs_renderContext
+        let extended = (layer as? TextAsyncLayer)?.prefersExtendedRange ?? BSRenderConfiguration.prefersExtendedRange
+        return BSTextRenderContext(
+            displayScale: TextUtilities.resolvedDisplayScale(for: self),
+            colorScheme: base.colorScheme,
+            contrast: base.contrast,
+            layoutDirection: base.layoutDirection,
+            contentSizeCategory: base.contentSizeCategory,
+            pixelSnapPolicy: base.pixelSnapPolicy,
+            prefersExtendedRange: extended
+        )
+    }
+
+    private func _renderTiled(context renderContext: BSTextRenderContext) {
+        let drawLayout = (state.showingHighlight && (highlightLayout != nil)) ? _highlightLayout() : _innerLayout()
+        guard let currentLayout = drawLayout, bounds.width >= 1, bounds.height >= 1 else {
+            _tiledHost?.clear()
+            return
+        }
+        guard case let .viewportTiled(tileW, tileH) = BSViewportTiledRenderer.resolveMode(for: bounds.size, context: renderContext) else {
+            _tiledHost?.clear()
+            return
+        }
+        let host = _tiledHost ?? {
+            let created = BSTiledLayerHost(hostLayer: layer)
+            _tiledHost = created
+            return created
+        }()
+        let visible = visibleViewportRect ?? CGRect(origin: .zero, size: CGSize(width: bounds.width, height: min(bounds.height, 1_024)))
+        let boundingSize = currentLayout.textBoundingSize
+        var point = CGPoint.zero
+        if textVerticalAlignment == .center {
+            if currentLayout.container.isVerticalForm {
+                point.x = -(bounds.width - boundingSize.width) * 0.5
+            } else {
+                point.y = (bounds.height - boundingSize.height) * 0.5
+            }
+        } else if textVerticalAlignment == .bottom {
+            if currentLayout.container.isVerticalForm {
+                point.x = -(bounds.width - boundingSize.width)
+            } else {
+                point.y = bounds.height - boundingSize.height
+            }
+        }
+        point = TextUtilities.TextCGPoint(pixelRound: point)
+        _syncAttachmentProviderViews(using: currentLayout)
+        host.update(
+            containerSize: bounds.size,
+            visibleRect: visible,
+            tileSize: CGSize(width: tileW, height: tileH),
+            layout: currentLayout,
+            renderContext: renderContext,
+            backgroundColor: isOpaque ? backgroundColor?.cgColor : nil,
+            isOpaque: isOpaque,
+            layoutOrigin: point,
+            debugOption: _debugOption
+        )
+    }
     private var _unscaledTextForDynamicType: NSAttributedString?
     private lazy var innerContainer = TextContainer() ///< nonnull
     private lazy var attachmentViews = [UIView]()
@@ -1527,6 +1607,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         // Cancel any pending async display operations without permanently disabling async display.
         (layer as? TextAsyncLayer)?.cancelAsyncDisplay()
         _clearContents()
+        _tiledHost?.clear()
         _recycleAllProviderViews()
         for view in attachmentViews {
             if view.superview == self {
@@ -1961,6 +2042,15 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     }
 
     public func newAsyncDisplayTask() -> TextAsyncLayerDisplayTask? {
+        let renderContext = _currentRenderContext()
+        if case .viewportTiled = BSViewportTiledRenderer.resolveMode(for: bounds.size, context: renderContext) {
+            _updateIfNeeded()
+            (layer as? TextAsyncLayer)?.cancelAsyncDisplay()
+            layer.contents = nil
+            _renderTiled(context: renderContext)
+            return nil
+        }
+        _tiledHost?.clear()
 
         // capture current context
         let contentsNeedFade_ = state.contentsNeedFade

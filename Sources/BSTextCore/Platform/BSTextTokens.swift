@@ -74,6 +74,94 @@ public struct BSTextRenderContext: Hashable, Sendable {
     }
 
     public static let `default` = BSTextRenderContext()
+
+    public var bytesPerPixel: Int {
+        return prefersExtendedRange ? 8 : 4
+    }
+
+    public var scaleQuantized: Int {
+        return max(1, Int((displayScale * 100).rounded()))
+    }
+
+    @inline(__always)
+    public func pixelRound(_ value: CGFloat) -> CGFloat {
+        return BSTextCoreUtilities.cgFloatPixelRound(value, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelCeil(_ value: CGFloat) -> CGFloat {
+        return BSTextCoreUtilities.cgFloatPixelCeil(value, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelFloor(_ value: CGFloat) -> CGFloat {
+        return BSTextCoreUtilities.cgFloatPixelFloor(value, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelHalf(_ value: CGFloat) -> CGFloat {
+        return BSTextCoreUtilities.cgFloatPixelHalf(value, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelRound(_ point: CGPoint) -> CGPoint {
+        return BSTextCoreUtilities.cgPointPixelRound(point, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelCeil(_ point: CGPoint) -> CGPoint {
+        return BSTextCoreUtilities.cgPointPixelCeil(point, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelFloor(_ point: CGPoint) -> CGPoint {
+        return BSTextCoreUtilities.cgPointPixelFloor(point, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelHalf(_ point: CGPoint) -> CGPoint {
+        return BSTextCoreUtilities.cgPointPixelHalf(point, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelRound(_ size: CGSize) -> CGSize {
+        return BSTextCoreUtilities.cgSizePixelRound(size, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelCeil(_ size: CGSize) -> CGSize {
+        return BSTextCoreUtilities.cgSizePixelCeil(size, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelFloor(_ size: CGSize) -> CGSize {
+        return BSTextCoreUtilities.cgSizePixelFloor(size, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelHalf(_ size: CGSize) -> CGSize {
+        return BSTextCoreUtilities.cgSizePixelHalf(size, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelRound(_ rect: CGRect) -> CGRect {
+        return BSTextCoreUtilities.cgRectPixelRound(rect, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelCeil(_ rect: CGRect) -> CGRect {
+        return BSTextCoreUtilities.cgRectPixelCeil(rect, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelFloor(_ rect: CGRect) -> CGRect {
+        return BSTextCoreUtilities.cgRectPixelFloor(rect, scale: displayScale)
+    }
+
+    @inline(__always)
+    public func pixelHalf(_ rect: CGRect) -> CGRect {
+        return BSTextCoreUtilities.cgRectPixelHalf(rect, scale: displayScale)
+    }
 }
 
 /// Platform-independent color token supporting static sRGBA and dynamic trait-resolved colors.

@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import BSTextCore
 @testable import BSTextRender
@@ -156,12 +157,13 @@ final class BSTextPerformanceBenchmarks: XCTestCase {
         }
 
         let failureBox = BenchmarkFailureCounter()
+        let itemsBox = OSAllocatedUnfairLock<[NSAttributedString]>(uncheckedState: items)
         let start = CFAbsoluteTimeGetCurrent()
         let options = XCTMeasureOptions()
         options.iterationCount = 5
         measure(metrics: [XCTClockMetric()], options: options) {
             DispatchQueue.concurrentPerform(iterations: 200) { idx in
-                let item = items[idx % items.count]
+                let item = itemsBox.withLockUnchecked { $0[idx % $0.count] }
                 if cache.layout(container: container, text: item, displayScale: 3) == nil {
                     failureBox.increment()
                 }
@@ -171,21 +173,60 @@ final class BSTextPerformanceBenchmarks: XCTestCase {
         XCTAssertEqual(failureBox.value, 0)
         XCTAssertLessThan(elapsed, 15.0, "Concurrent cache hit benchmark exceeded safety budget")
     }
+
+    func testBenchmark12kCharacterIncrementalKeystrokeLayout() {
+        let baseFont = CTFontCreateWithName("Helvetica" as CFString, 14, nil)
+        let color = CGColor(srgbRed: 0.1, green: 0.1, blue: 0.1, alpha: 1.0)
+        let paragraph = "BSText 3.0 incremental keystroke benchmark line with English and 中文.\n"
+        let base = NSMutableAttributedString(
+            string: String(repeating: paragraph, count: 200),
+            attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): baseFont,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
+            ]
+        )
+        let container = BSContainerSpec(size: CGSize(width: 340, height: BSContainerSpec.maxSize.height))
+        let metrics = BSTextRenderContext(displayScale: 3, colorScheme: .light)
+
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        let start = CFAbsoluteTimeGetCurrent()
+        measure(metrics: [XCTClockMetric()], options: options) {
+            let working = NSMutableAttributedString(attributedString: base)
+            var previous = BSParagraphLayoutEngine.layout(text: working, container: container, metrics: metrics).snapshot
+            let insertLoc = 240
+            for i in 0..<50 {
+                let ch = i.isMultiple(of: 2) ? "x" : "字"
+                let loc = insertLoc + i
+                working.insert(NSAttributedString(string: ch, attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): baseFont,
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
+                ]), at: loc)
+                let delta = BSLayoutEditDelta(editedRangeBefore: NSRange(location: loc, length: 0), replacementLength: ch.utf16.count)
+                let res = BSParagraphLayoutEngine.layout(
+                    text: working,
+                    container: container,
+                    metrics: metrics,
+                    previousSnapshot: previous,
+                    editDelta: delta
+                )
+                XCTAssertEqual(res.dirtyParagraphCount, 1)
+                previous = res.snapshot
+            }
+        }
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertLessThan(elapsed, 30.0, "12k incremental keystroke benchmark exceeded safety budget")
+    }
 }
 
-private final class BenchmarkFailureCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
+private final class BenchmarkFailureCounter: Sendable {
+    private let count = OSAllocatedUnfairLock<Int>(initialState: 0)
 
     func increment() {
-        lock.lock()
-        count += 1
-        lock.unlock()
+        count.withLock { $0 += 1 }
     }
 
     var value: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return count
+        count.withLock { $0 }
     }
 }

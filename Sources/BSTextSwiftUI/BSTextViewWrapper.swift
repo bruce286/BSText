@@ -24,6 +24,7 @@ public struct BSTextViewWrapper: UIViewRepresentable {
     private var placeholderTextColor: UIColor?
     private var isEditable: Bool = true
     private var isScrollEnabled: Bool = true
+    private var prefersExtendedRange: Bool = false
     private var parser: BSTextParsing?
     private var onTextChange: ((String) -> Void)?
     private var onAction: ((BSHighlightAction, BSHighlightContext) -> Void)?
@@ -131,6 +132,9 @@ public struct BSTextViewWrapper: UIViewRepresentable {
         }
         if force || textView.isScrollEnabled != isScrollEnabled {
             textView.isScrollEnabled = isScrollEnabled
+        }
+        if force || textView.prefersExtendedRange != prefersExtendedRange {
+            textView.prefersExtendedRange = prefersExtendedRange
         }
         if let font = font, force || textView.font != font {
             textView.font = font
@@ -270,6 +274,12 @@ public extension BSTextViewWrapper {
     func isScrollEnabled(_ enabled: Bool) -> BSTextViewWrapper {
         var copy = self
         copy.isScrollEnabled = enabled
+        return copy
+    }
+
+    func prefersExtendedRange(_ enabled: Bool) -> BSTextViewWrapper {
+        var copy = self
+        copy.prefersExtendedRange = enabled
         return copy
     }
 

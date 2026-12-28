@@ -13,11 +13,13 @@ extension BSTextView {
 
     // MARK: - Private
     
-    /// Update layout and selection before runloop sleep/end.
+    /// Update layout and selection before the next display commit.
     func _commitUpdate() {
         #if !TARGET_INTERFACE_BUILDER
         state.needUpdate = true
-        TextTransaction(target: self, selector: #selector(self._updateIfNeeded)).commit()
+        BSDisplayCommitCoordinator.shared.schedule(id: ObjectIdentifier(self), host: self) { [weak self] in
+            self?._updateIfNeeded()
+        }
         #else
         _update()
         #endif
@@ -41,25 +43,90 @@ extension BSTextView {
     func _updateLayout() {
         let text = _innerText.mutableCopy() as! NSMutableAttributedString
         _placeHolderView.isHidden = (text.length > 0)
-        if _detectText(text) {
+        let detected = _detectText(text)
+        if detected {
             _delectedText = text
         } else {
             _delectedText = nil
         }
+        let trailingOffset = _innerText.length
         text.replaceCharacters(in: NSRange(location: text.length, length: 0), with: "\r") // add for nextline caret
-        text._bs_removeDiscontinuousAttributes(in: NSRange(location: _innerText.length, length: 1))
-        text.removeAttribute(NSAttributedString.Key(rawValue: TextAttribute.textBorderAttributeName), range: NSRange(location: _innerText.length, length: 1))
-        text.removeAttribute(NSAttributedString.Key(rawValue: TextAttribute.textBackgroundBorderAttributeName), range: NSRange(location: _innerText.length, length: 1))
+        text._bs_removeDiscontinuousAttributes(in: NSRange(location: trailingOffset, length: 1))
+        text.removeAttribute(NSAttributedString.Key(rawValue: TextAttribute.textBorderAttributeName), range: NSRange(location: trailingOffset, length: 1))
+        text.removeAttribute(NSAttributedString.Key(rawValue: TextAttribute.textBackgroundBorderAttributeName), range: NSRange(location: trailingOffset, length: 1))
         if _innerText.length == 0 {
             text._bs_setAttributes(_typingAttributesHolder._bs_attributes) // add for empty text caret
         }
         if _selectedTextRange.end.offset == _innerText.length {
             for (key, value) in _typingAttributesHolder._bs_attributes ?? [:] {
-                text._bs_set(attribute: key, value: value, range: NSRange(location: _innerText.length, length: 1))
+                text._bs_set(attribute: key, value: value, range: NSRange(location: trailingOffset, length: 1))
             }
         }
+        let baseContext = traitCollection.bs_renderContext
+        let renderContext = BSTextRenderContext(
+            displayScale: baseContext.displayScale,
+            colorScheme: baseContext.colorScheme,
+            contrast: baseContext.contrast,
+            layoutDirection: baseContext.layoutDirection,
+            contentSizeCategory: baseContext.contentSizeCategory,
+            pixelSnapPolicy: baseContext.pixelSnapPolicy,
+            prefersExtendedRange: prefersExtendedRange
+        )
+        let containerSpec = _innerContainer.toContainerSpec()
+        let canUseIncremental = BSLayoutConfiguration.enableParagraphIncrementalLayout
+            && _innerContainer.linePositionModifier == nil
+            && containerSpec.isRectangularHorizontal
+            && !detected
+
         willChangeValue(forKey: "textLayout")
-        _innerLayout = TextLayout(container: _innerContainer, text: text)
+        if canUseIncremental {
+            var prev = _lastIncrementalSnapshot
+            var delta = _pendingEditDelta
+            if prev != nil,
+               (_lastLayoutContainerSpec != containerSpec || prev!.metrics.layoutMetricsKey != renderContext.layoutMetricsKey) {
+                prev = nil
+                delta = nil
+            }
+            if let currentPrev = prev, let currentDelta = delta {
+                let beforeMax = currentPrev.textLength
+                let afterLen = text.length
+                if currentDelta.editedRangeBefore.location < 0
+                    || currentDelta.editedRangeBefore.length < 0
+                    || currentDelta.editedRangeBefore.location + currentDelta.editedRangeBefore.length > beforeMax
+                    || currentDelta.editedRangeBefore.location + currentDelta.replacementLength > afterLen {
+                    prev = nil
+                    delta = nil
+                }
+            } else if prev != nil && delta == nil && _lastLayoutTextLength != text.length {
+                prev = nil
+            }
+            let result = BSParagraphLayoutEngine.layout(
+                text: text,
+                range: NSRange(location: 0, length: text.length),
+                container: containerSpec,
+                metrics: renderContext,
+                truncationToken: _innerContainer.truncationToken,
+                previousSnapshot: prev,
+                editDelta: delta
+            )
+            _lastIncrementalSnapshot = result.snapshot
+            _lastLayoutContainerSpec = containerSpec
+            _lastLayoutTextLength = text.length
+            _pendingEditDelta = nil
+            lastIncrementalDirtyParagraphCount = result.dirtyParagraphCount
+            lastIncrementalReusedParagraphCount = result.reusedParagraphCount
+            _innerLayout = TextLayout(
+                snapshot: result.snapshot,
+                container: _innerContainer,
+                text: text,
+                range: NSRange(location: 0, length: text.length)
+            )
+        } else {
+            _invalidateIncrementalLayout()
+            _innerLayout = TextLayout(container: _innerContainer, text: text)
+            lastIncrementalDirtyParagraphCount = 0
+            lastIncrementalReusedParagraphCount = 0
+        }
         didChangeValue(forKey: "textLayout")
         var size: CGSize = _innerLayout?.textBoundingSize ?? .zero
         let visibleSize: CGSize = _getVisibleSize()
@@ -77,6 +144,7 @@ extension BSTextView {
         _containerView.frame.size = size
         state.showingHighlight = false
         self.contentSize = size
+        _updateVisibleViewportForTiling()
         _syncAttachmentProviderViews()
     }
     
@@ -1375,6 +1443,7 @@ extension BSTextView {
     
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         _effectWindow?.hide(selectionDot: _selectionView)
+        _updateVisibleViewportForTiling()
         
         (_outerDelegate ?? _scrollDelegate)?.scrollViewDidScroll?(scrollView)
     }

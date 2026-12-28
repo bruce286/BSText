@@ -100,7 +100,7 @@ private final class AsyncLayerSentinelSpyDelegate: NSObject, TextAsyncLayerDeleg
         super.init()
     }
 
-    func newAsyncDisplayTask() -> TextAsyncLayerDisplayTask {
+    func newAsyncDisplayTask() -> TextAsyncLayerDisplayTask? {
         return task
     }
 }
@@ -418,16 +418,26 @@ final class BSTextPhase1HardeningTests: XCTestCase {
         XCTAssertTrue((firstAttachment?.content as? UIImage) === smileImage, "Longer ':)' key must not be shadowed by ':'")
 
         let failureFlag = ThreadSafeFlag()
+        let parserBox = OSAllocatedUnfairLock<TextSimpleEmoticonParser>(uncheckedState: parser)
         let queue = DispatchQueue(label: "bstext.emoticon.stress", attributes: .concurrent)
         let group = DispatchGroup()
         for i in 0..<40 {
             group.enter()
             queue.async {
+                let threadParser = parserBox.withLockUnchecked { $0 }
                 if i.isMultiple(of: 3) {
-                    parser.emoticonMapper = [":": colonImage, ":)": smileImage, ":D": smileImage]
+                    let red = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { ctx in
+                        UIColor.red.setFill()
+                        ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+                    }
+                    let green = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { ctx in
+                        UIColor.green.setFill()
+                        ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+                    }
+                    threadParser.emoticonMapper = [":": red, ":)": green, ":D": green]
                 } else {
                     let mutable = NSMutableAttributedString(string: "test :) :D :", attributes: [.font: UIFont.systemFont(ofSize: 15)])
-                    if !parser.parseText(mutable, selectedRange: nil) {
+                    if !threadParser.parseText(mutable, selectedRange: nil) {
                         failureFlag.set(true)
                     }
                 }

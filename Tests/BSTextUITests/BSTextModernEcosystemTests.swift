@@ -82,6 +82,7 @@ final class BSTextModernEcosystemTests: XCTestCase {
 
     // MARK: - Cooperative Async Layout
 
+    @MainActor
     func testTextLayoutAsyncComputesAndBSLabelCommits() async {
         BSTextLayoutCache.shared.removeAll()
         let container = TextContainer.container(with: CGSize(width: 200, height: 200))
@@ -91,14 +92,12 @@ final class BSTextModernEcosystemTests: XCTestCase {
         XCTAssertNotNil(layout)
         XCTAssertEqual(layout?.text?.string, "Async background layout")
 
-        let label = await MainActor.run { BSLabel(frame: CGRect(x: 0, y: 0, width: 200, height: 80)) }
+        let label = BSLabel(frame: CGRect(x: 0, y: 0, width: 200, height: 80))
         let exp = expectation(description: "setLayoutAsync completes")
-        let task = await MainActor.run {
-            let mainText = NSAttributedString(string: "Async background layout", attributes: [.font: UIFont.systemFont(ofSize: 15)])
-            return label.bs.setLayoutAsync(text: mainText, container: container) { result in
-                XCTAssertNotNil(result)
-                exp.fulfill()
-            }
+        let mainText = NSAttributedString(string: "Async background layout", attributes: [.font: UIFont.systemFont(ofSize: 15)])
+        let task = label.bs.setLayoutAsync(text: mainText, container: container) { result in
+            XCTAssertNotNil(result)
+            exp.fulfill()
         }
         await fulfillment(of: [exp], timeout: 3.0)
         _ = task

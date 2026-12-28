@@ -36,6 +36,7 @@ public final class TextLine: NSObject, Sendable {
         var attachmentRanges: [NSValue]?
         var attachmentRects: [NSValue]?
         var attachmentTable: [TextAttachment]?
+        var ctStringOffset: Int = 0
     }
 
     private let storage = OSAllocatedUnfairLock<Storage>(uncheckedState: Storage())
@@ -67,7 +68,7 @@ public final class TextLine: NSObject, Sendable {
                     if let line = newValue {
                         s.lineWidth = CGFloat(CTLineGetTypographicBounds(line, &s.ascent, &s.descent, &s.leading))
                         let range: CFRange = CTLineGetStringRange(line)
-                        s.range = NSRange(location: range.location, length: range.length)
+                        s.range = NSRange(location: range.location + s.ctStringOffset, length: range.length)
                         if CTLineGetGlyphCount(line) > 0 {
                             let runs = CTLineGetGlyphRuns(line)
                             let p = CFArrayGetValueAtIndex(runs, 0)
@@ -215,13 +216,20 @@ public final class TextLine: NSObject, Sendable {
         set { storage.withLockUnchecked { $0.attachmentTable = newValue } }
     }
 
+    /// Global UTF-16 offset added to CoreText local indices when projected from a paragraph-incremental `BSLayoutSnapshot`.
+    package var ctStringOffset: Int {
+        get { storage.withLockUnchecked { $0.ctStringOffset } }
+        set { storage.withLockUnchecked { $0.ctStringOffset = newValue } }
+    }
+
     @objc(lineWithCTLine:position:vertical:)
     public class func lineWith(ctLine: CTLine, position: CGPoint, vertical isVertical: Bool) -> TextLine {
         return lineWith(ctLine: ctLine, position: position, vertical: isVertical, attachments: nil)
     }
 
-    package class func lineWith(ctLine: CTLine, position: CGPoint, vertical isVertical: Bool, attachments: [TextAttachment]?) -> TextLine {
+    package class func lineWith(ctLine: CTLine, position: CGPoint, vertical isVertical: Bool, attachments: [TextAttachment]?, ctStringOffset: Int = 0) -> TextLine {
         let line = TextLine()
+        line.ctStringOffset = ctStringOffset
         line.attachmentTable = attachments
         line.position = position
         line.vertical = isVertical
@@ -292,7 +300,7 @@ public final class TextLine: NSObject, Sendable {
                     runTypoBounds = CGRect(x: runPosition.x, y: runPosition.y - ascent, width: runWidth, height: ascent + descent)
                 }
                 let cfRange: CFRange = CTRunGetStringRange(run)
-                let runRange = NSRange(location: cfRange.location, length: cfRange.length)
+                let runRange = NSRange(location: cfRange.location + s.ctStringOffset, length: cfRange.length)
 
                 attachments_.append(attachment)
                 attachmentRanges_.append(NSValue(range: runRange))

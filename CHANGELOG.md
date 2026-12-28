@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0.0 (M3 — Incremental Paragraph Layout, Viewport Tiled Rendering & Bounded Concurrency)
+
+### Layout Engine & Snapshots
+- **Immutable `BSLayoutSnapshot` & paragraph-level incremental engine**: added `BSLayoutConfiguration`, `BSContainerSpec`, `BSRenderTelemetry` (`OSSignposter` + privacy-safe `Logger`), `BSLayoutDrawFlags`, `BSGlyphRunMetrics`, `BSLineFragment`, `BSParagraphFragment` (CoW `LineBuffer` O(1) suffix shifting), `BSLayoutEditDelta`, `BSLayoutSnapshot+Geometry`, `BSParagraphLayoutEngine` (with CoreText side-table sanitization, sentinel-character tail precision, cross-paragraph baseline bridging, block-border dirty expansion, and automatic fallback telemetry), and deterministic byte-LRU `BSLayoutCache`.
+- **Extended `BSTextRenderContext`**: added `bytesPerPixel`, `scaleQuantized`, and explicit-scale `pixelRound`/`pixelCeil`/`pixelFloor`/`pixelHalf` helpers.
+
+### Viewport Tiled Rendering & Concurrency
+- **Dual-mode native-resolution tiled renderer**: added `BSRenderConfiguration`, `BSTiledBitmapCache` (deterministic per-container 32 MB / global 64 MB LRU with memory-warning offscreen eviction), `BSViewportTiledRenderer` (256 pt full-width / 256×256 wide-grid bands at native display scale, OOM retry, line clipping), and `BSTiledLayerHost`; removed `TextContainerView.draw(_:)` full-size backing-store allocation.
+- **Bounded structured concurrency & 120Hz commit coordinator**: added `BSBoundedRenderExecutor` (priority queue with cancellation dropping) and `BSDisplayCommitCoordinator` (60–120Hz ProMotion `CADisplayLink` with main-queue fallback for headless tests); migrated `TextAsyncLayer` and `TextTransaction`.
+- **Editor & SwiftUI integration**: wired `BSTextView` incremental edit delta tracking, viewport scroll updates, `layoutSnapshot`, and `prefersExtendedRange` (plus SwiftUI `BSLabelView` / `BSTextViewWrapper` modifiers); added `BSTextCompat` `TextLayout.bs_snapshot`, `BSLayoutSnapshotAndIncrementalTests`, `BSTextM3TiledEngineAndEditorTests`, and `testBenchmark12kCharacterIncrementalKeystrokeLayout`.
+
 ## 3.0.0 (M2 — Pure Value Model, Codable Document & Swift 6 Zero-Exemption Concurrency)
 
 ### Value Model & Document Protocol

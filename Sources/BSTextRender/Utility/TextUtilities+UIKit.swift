@@ -315,7 +315,11 @@ public class TextUtilities: NSObject {
             }
         }
         let cached = cachedScreenScale.withLock { $0 }
-        return cached > 0 ? cached : 1
+        if cached > 0 {
+            return cached
+        }
+        BSRenderTelemetry.logScaleUnspecified()
+        return 1
     }
 
     @MainActor

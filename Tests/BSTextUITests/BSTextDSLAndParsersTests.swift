@@ -285,7 +285,9 @@ final class BSTextDSLAndParsersTests: XCTestCase {
         swiftAttr.uiKit.strikethroughStyle = .single
         swiftAttr.uiKit.kern = 1.5
         swiftAttr.uiKit.baselineOffset = 2.0
-        swiftAttr.uiKit.paragraphStyle = paragraph
+        if let paraAttr = try? AttributedString(NSAttributedString(string: "Bridge Test", attributes: [.paragraphStyle: paragraph]), including: \.uiKit) {
+            swiftAttr.mergeAttributes(paraAttr.runs[paraAttr.runs.startIndex].attributes, mergePolicy: .keepCurrent)
+        }
         swiftAttr.link = url
 
         let nsAttr = swiftAttr.bs.toNSAttributedString()

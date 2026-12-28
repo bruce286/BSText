@@ -1,50 +1,13 @@
 //
 //  TextTransaction.swift
-//  BSText
+//  BSTextRender
 //
-//  Created by BlueSky on 2018/10/22.
-//  Copyright © 2019 GeekBruce. All rights reserved.
+//  Legacy transaction wrapper delegating to `BSDisplayCommitCoordinator` (60-120 Hz ProMotion).
 //
 
 import BSTextCore
 import UIKit
-import CoreFoundation
 import os
-
-@MainActor
-private var transactionSet = Set<TextTransaction>()
-
-private let kRunLoopObserverCallBack: CFRunLoopObserverCallBack = { _, _, _ in
-    MainActor.assumeIsolated {
-        if transactionSet.isEmpty {
-            return
-        }
-        let currentSet = transactionSet
-        transactionSet.removeAll(keepingCapacity: true)
-
-        autoreleasepool {
-            for transaction in currentSet {
-                guard let target = transaction.target else { continue }
-                let _ = target.perform(transaction.selector)
-            }
-        }
-    }
-}
-
-@MainActor
-private let kTextTransactionSetup: Int = {
-    let runloop = CFRunLoopGetMain()
-    let observer = CFRunLoopObserverCreate(
-        kCFAllocatorDefault,
-        CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue,
-        true,
-        0,
-        kRunLoopObserverCallBack,
-        nil
-    )
-    CFRunLoopAddObserver(runloop, observer, .commonModes)
-    return 0
-}()
 
 public final class TextTransaction: NSObject, Sendable {
 
@@ -76,20 +39,25 @@ public final class TextTransaction: NSObject, Sendable {
     }
 
     @objc public func commit() {
+        let transaction = self
         if Thread.isMainThread {
             MainActor.assumeIsolated {
-                let _ = kTextTransactionSetup
-                transactionSet = transactionSet.filter { $0.target != nil }
-                guard target != nil else { return }
-                transactionSet.insert(self)
+                guard let host = transaction.target else { return }
+                let selector = transaction.selector
+                BSDisplayCommitCoordinator.shared.schedule(id: transaction.targetIdentifier, host: host) {
+                    guard let liveTarget = transaction.target else { return }
+                    _ = liveTarget.perform(selector)
+                }
             }
         } else {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    let _ = kTextTransactionSetup
-                    transactionSet = transactionSet.filter { $0.target != nil }
-                    guard self.target != nil else { return }
-                    transactionSet.insert(self)
+                    guard let host = transaction.target else { return }
+                    let selector = transaction.selector
+                    BSDisplayCommitCoordinator.shared.schedule(id: transaction.targetIdentifier, host: host) {
+                        guard let liveTarget = transaction.target else { return }
+                        _ = liveTarget.perform(selector)
+                    }
                 }
             }
         }

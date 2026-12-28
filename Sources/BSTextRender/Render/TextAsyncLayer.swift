@@ -10,34 +10,6 @@ import BSTextCore
 import UIKit
 import os
 
-private final class RenderQueueSelector: Sendable {
-    private let counter = BSTextAtomicInt32(0)
-    private let queues: [DispatchQueue]
-
-    init() {
-        let count = min(max(ProcessInfo.processInfo.activeProcessorCount, 1), 4)
-        var arr = [DispatchQueue]()
-        arr.reserveCapacity(count)
-        for index in 0..<count {
-            arr.append(DispatchQueue(label: "com.BlueSky.text.render.\(index)", qos: .userInitiated))
-        }
-        self.queues = arr
-    }
-
-    func next() -> DispatchQueue {
-        let nextValue = counter.increment()
-        let index = Int(UInt32(bitPattern: nextValue &- 1) % UInt32(queues.count))
-        return queues[index]
-    }
-}
-
-private let k_renderQueueSelector = RenderQueueSelector()
-
-/// Global display queue, used for content rendering.
-fileprivate func TextAsyncLayerGetDisplayQueue() -> DispatchQueue {
-    return k_renderQueueSelector.next()
-}
-
 /**
  The TextAsyncLayer's delegate protocol. The delegate of the TextAsyncLayer (typically a UIView)
  must implements the method in this protocol.
@@ -185,13 +157,17 @@ public class TextAsyncLayer: CALayer {
             let displayBox = OSAllocatedUnfairLock<DisplayTaskSnapshot>(
                 uncheckedState: DisplayTaskSnapshot(display: task?.display, didDisplay: task?.didDisplay)
             )
+            let hasDidDisplay = task?.didDisplay != nil
             let effectiveScale = TextAsyncLayer.clampedRenderScale(for: size, requestedScale: scale)
-            TextAsyncLayerGetDisplayQueue().async {
-                if isCancelled() {
-                    DispatchQueue.main.async {
-                        guard let layer = selfBox.withLockUnchecked({ $0.layer }) else { return }
-                        let didDisplay = displayBox.withLockUnchecked { $0.didDisplay }
-                        didDisplay?(layer, false)
+            let taskToken = BSRenderTaskToken()
+            BSBoundedRenderExecutor.shared.enqueue(priority: .userVisible, token: taskToken) { _ in
+                if isCancelled() || taskToken.isCancelled {
+                    if hasDidDisplay {
+                        DispatchQueue.main.async {
+                            guard let layer = selfBox.withLockUnchecked({ $0.layer }) else { return }
+                            let didDisplay = displayBox.withLockUnchecked { $0.didDisplay }
+                            didDisplay?(layer, false)
+                        }
                     }
                     return
                 }
@@ -219,14 +195,16 @@ public class TextAsyncLayer: CALayer {
                         }
                         context.restoreGState()
                     }
-                    displayFn?(context, size, isCancelled)
+                    displayFn?(context, size, { isCancelled() || taskToken.isCancelled })
                 }
                 let renderedCGImage = image.cgImage
-                if isCancelled() {
-                    DispatchQueue.main.async {
-                        guard let layer = selfBox.withLockUnchecked({ $0.layer }) else { return }
-                        let didDisplay = displayBox.withLockUnchecked { $0.didDisplay }
-                        didDisplay?(layer, false)
+                if isCancelled() || taskToken.isCancelled {
+                    if hasDidDisplay {
+                        DispatchQueue.main.async {
+                            guard let layer = selfBox.withLockUnchecked({ $0.layer }) else { return }
+                            let didDisplay = displayBox.withLockUnchecked { $0.didDisplay }
+                            didDisplay?(layer, false)
+                        }
                     }
                     return
                 }
@@ -234,7 +212,7 @@ public class TextAsyncLayer: CALayer {
                 DispatchQueue.main.async {
                     guard let layer = selfBox.withLockUnchecked({ $0.layer }) else { return }
                     let didDisplay = displayBox.withLockUnchecked { $0.didDisplay }
-                    if isCancelled() {
+                    if isCancelled() || taskToken.isCancelled {
                         didDisplay?(layer, false)
                     } else {
                         layer.contents = cgImageBox.withLockUnchecked { $0 }

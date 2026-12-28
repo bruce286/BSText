@@ -158,6 +158,7 @@ extension BSTextView {
         let safeLoc = max(0, min(replaceRange.location, _innerText.length))
         let safeLen = max(0, min(replaceRange.length, _innerText.length - safeLoc))
         let safeReplaceRange = NSRange(location: safeLoc, length: safeLen)
+        _recordEditDelta(editedRangeBefore: safeReplaceRange, replacementLength: markedText.utf16.count)
         _innerText.replaceCharacters(in: safeReplaceRange, with: markedText)
         
         let markedLength = markedText.utf16.count
@@ -304,6 +305,7 @@ extension BSTextView {
             return
         }
         range = corrected
+        _recordEditDelta(editedRangeBefore: range.asRange, replacementLength: range.asRange.length)
         _innerText._bs_set(baseWritingDirection: writingDirection, range: range.asRange)
         _commitUpdate()
     }

@@ -91,9 +91,11 @@ extension TextLayout {
         }
         let runs = CTLineGetGlyphRuns((line?.ctLine)!)
         var i = 0, max = CFArrayGetCount(runs)
+        let ctOffset = line?.ctStringOffset ?? 0
         while i < max {
             let run = unsafeBitCast(CFArrayGetValueAtIndex(runs, i), to: CTRun.self)
-            let range: CFRange = CTRunGetStringRange(run)
+            let localRange: CFRange = CTRunGetStringRange(run)
+            let range = CFRange(location: localRange.location + ctOffset, length: localRange.length)
             if position?.affinity == TextAffinity.backward {
                 if range.location < position?.offset ?? 0 && position?.offset ?? 0 <= range.location + range.length {
                     return run
@@ -202,13 +204,15 @@ extension TextLayout {
         }
         let runs = CTLineGetGlyphRuns(line!.ctLine!)
         let rMax = CFArrayGetCount(runs)
+        let ctOffset = line?.ctStringOffset ?? 0
         for r in 0..<rMax {
             let run = unsafeBitCast(CFArrayGetValueAtIndex(runs, r), to: CTRun.self)
             let glyphCount = CTRunGetGlyphCount(run)
             if glyphCount == 0 {
                 continue
             }
-            let range: CFRange = CTRunGetStringRange(run)
+            let localRange: CFRange = CTRunGetStringRange(run)
+            let range = CFRange(location: localRange.location + ctOffset, length: localRange.length)
             if range.length <= 1 {
                 continue
             }
@@ -225,8 +229,8 @@ extension TextLayout {
             let indices = UnsafeMutablePointer<CFIndex>.allocate(capacity: glyphCount)
             CTRunGetStringIndices(run, CFRangeMake(0, glyphCount), indices)
             for g in 0..<glyphCount {
-                let prev: CFIndex = indices[g]
-                let next: CFIndex = g + 1 < glyphCount ? indices[g + 1] : range.location + range.length
+                let prev: CFIndex = indices[g] + ctOffset
+                let next: CFIndex = g + 1 < glyphCount ? (indices[g + 1] + ctOffset) : range.location + range.length
                 if position == prev {
                     break // Emoji edge
                 }
@@ -467,11 +471,13 @@ extension TextLayout {
         }
         let position = textPosition
         let line = lines[lineIndex]
-        let range: CFRange = CTLineGetStringRange(line.ctLine!)
+        let ctOffset = line.ctStringOffset
+        let localRange: CFRange = CTLineGetStringRange(line.ctLine!)
+        let range = CFRange(location: localRange.location + ctOffset, length: localRange.length)
         if position < range.location || position > range.location + range.length {
             return CGFloat.greatestFiniteMagnitude
         }
-        let offset: CGFloat = CTLineGetOffsetForStringIndex(line.ctLine!, position, nil)
+        let offset: CGFloat = CTLineGetOffsetForStringIndex(line.ctLine!, position - ctOffset, nil)
         return container.isVerticalForm ? (offset + line.position.y) : (offset + line.position.x)
     }
     
@@ -499,10 +505,12 @@ extension TextLayout {
             point.x -= line.position.x
             point.y = 0
         }
-        var idx: CFIndex = CTLineGetStringIndexForPosition(line.ctLine!, point)
-        if idx == kCFNotFound {
+        let localIdx: CFIndex = CTLineGetStringIndexForPosition(line.ctLine!, point)
+        if localIdx == kCFNotFound {
             return NSNotFound
         }
+        let ctOffset = line.ctStringOffset
+        var idx: CFIndex = localIdx + ctOffset
         
         /*
          If the emoji contains one or more variant form (such as ☔️ "\u2614\uFE0F")
@@ -520,7 +528,8 @@ extension TextLayout {
         var r = 0, max = CFArrayGetCount(runs)
         while r < max {
             let run = unsafeBitCast(CFArrayGetValueAtIndex(runs, r), to: CTRun.self)
-            let range: CFRange = CTRunGetStringRange(run)
+            let localRange: CFRange = CTRunGetStringRange(run)
+            let range = CFRange(location: localRange.location + ctOffset, length: localRange.length)
             if range.location <= idx && idx < range.location + range.length {
                 let glyphCount: Int = CTRunGetGlyphCount(run)
                 if glyphCount == 0 {
@@ -536,13 +545,14 @@ extension TextLayout {
                 CTRunGetStringIndices(run, CFRangeMake(0, glyphCount), indices)
                 CTRunGetPositions(run, CFRangeMake(0, glyphCount), positions)
                 for g in 0..<glyphCount {
-                    let gIdx: Int = indices[g]
+                    let gIdx: Int = indices[g] + ctOffset
                     if gIdx == idx && g + 1 < glyphCount {
                         let `right`: CGFloat = positions[g + 1].x
                         if point.x < `right` {
                             break
                         }
-                        var next: Int = indices[g + 1]
+                        let baseNext: Int = indices[g + 1] + ctOffset
+                        var next: Int = baseNext
                         repeat {
                             if next == range.location + range.length {
                                 break
@@ -555,7 +565,7 @@ extension TextLayout {
                                 break
                             }
                         } while true
-                        if next != indices[g + 1] {
+                        if next != baseNext {
                             idx = next
                         }
                         break
@@ -1453,9 +1463,11 @@ extension TextLayout {
         var segments: [Segment] = []
         let selEnd = selectionRange.location + selectionRange.length
 
+        let ctOffset = line.ctStringOffset
         for r in 0..<runCount {
             let run = unsafeBitCast(CFArrayGetValueAtIndex(runs, r), to: CTRun.self)
-            let runCF = CTRunGetStringRange(run)
+            let localRunCF = CTRunGetStringRange(run)
+            let runCF = CFRange(location: localRunCF.location + ctOffset, length: localRunCF.length)
             let interStart = max(selectionRange.location, runCF.location)
             let interEnd = min(selEnd, runCF.location + runCF.length)
             guard interStart < interEnd else { continue }
@@ -1469,7 +1481,7 @@ extension TextLayout {
 
             func offsetInsideRun(for stringIndex: Int) -> CGFloat {
                 var secondary: CGFloat = 0
-                let primary = CTLineGetOffsetForStringIndex(ctLine, stringIndex, &secondary)
+                let primary = CTLineGetOffsetForStringIndex(ctLine, stringIndex - ctOffset, &secondary)
                 let primaryInRun = (primary >= runMin - 0.5 && primary <= runMax + 0.5)
                 let secondaryInRun = (secondary >= runMin - 0.5 && secondary <= runMax + 0.5)
                 let chosen: CGFloat

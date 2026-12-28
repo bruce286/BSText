@@ -48,6 +48,7 @@ public struct BSLabelView: UIViewRepresentable {
     private var truncationToken: NSAttributedString?
     private var expandableConfig: BSTruncationConfig?
     private var displaysAsynchronously: Bool
+    private var prefersExtendedRange: Bool = false
     private var adjustsFontForContentSizeCategory: Bool
     private var parser: BSTextParsing?
     private var onHighlightTap: TextAction?
@@ -283,6 +284,9 @@ public struct BSLabelView: UIViewRepresentable {
         if force || label.displaysAsynchronously != displaysAsynchronously {
             label.displaysAsynchronously = displaysAsynchronously
         }
+        if let asyncLayer = label.layer as? TextAsyncLayer, force || asyncLayer.prefersExtendedRange != prefersExtendedRange {
+            asyncLayer.prefersExtendedRange = prefersExtendedRange
+        }
         if force || label.adjustsFontForContentSizeCategory != adjustsFontForContentSizeCategory {
             label.adjustsFontForContentSizeCategory = adjustsFontForContentSizeCategory
         }
@@ -477,6 +481,12 @@ public extension BSLabelView {
     func displaysAsynchronously(_ enabled: Bool) -> BSLabelView {
         var copy = self
         copy.displaysAsynchronously = enabled
+        return copy
+    }
+
+    func prefersExtendedRange(_ enabled: Bool) -> BSLabelView {
+        var copy = self
+        copy.prefersExtendedRange = enabled
         return copy
     }
 

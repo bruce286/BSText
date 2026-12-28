@@ -1,6 +1,6 @@
 # BSText 3.0 RFC-03：真不可变排版快照、视口分块渲染与段落级增量排版引擎技术方案
 
-| 关联 Issue | BSTEXT-3.0-RFC-03 | 方案状态 | 设计评审中 |
+| 关联 Issue | BSTEXT-3.0-RFC-03 | 方案状态 | 已落地验证（M3 完成） |
 | --- | --- | --- | --- |
 | **负责人** | @layout-render | **涉及端** | iOS（`BSTextCore` / `BSTextRender` / `BSTextEditor` / `BSTextSwiftUI` / `BSTextCompat`） |
 | **PRD 链接** | 不适用（架构演进 RFC） | **设计稿** | 不适用 |
@@ -22,10 +22,10 @@
 | --- | --- | --- | --- |
 | 视口瓦片默认条带高度与缓存显存预算上限 | 假设采用「容器全宽 × `256 pt` 条带」，单容器活跃瓦片池上限 `32 MB`（全局共享上限 `64 MB`）；备选 `512 pt` 条带或按设备总内存动态缩放（低内存设备 `16 MB`） | @layout-render / @oss-arch | 已确认（按推荐方案定稿） |
 | `BSLayoutSnapshot` 对 `CTLine` 的持有策略 | 假设采用方案 A：将不可变 `CTLine` 封装于极薄 `final class BSImmutableCTLine: @unchecked Sendable`（仅保留全库极少数 CoreText 句柄边界，绘制零重算）；备选方案 B：纯值存储，绘制期按段落重建 `CTLine`（彻底 0 `@unchecked Sendable`，但每瓦片增加 ~15–25% CPU） | @layout-render / @attr-dsl | 已确认（按推荐方案定稿） |
-| `BSTextCompat` 中 `TextLayout` 对外 `@objc` 兼容期长度 | 假设 3.0.x 保留完整只读桥接壳（由 `BSLayoutSnapshot` 投影生成），3.1 标记 deprecated，4.0 移除 | @oss-arch / @coordinator | 待确认 |
-| 段落增量引擎在 `exclusionPaths` 场景是否尝试局部段失效 | 假设 3.0 阶段 `exclusionPaths`、`path != nil`、`isVerticalForm == true` 统一回退整容器排版；待 3.1 视真实长文环绕图需求再评估 Y 区间相交局部重排 | @layout-render / @editor-uikit | 待确认 |
-| 并发排版调度器默认最大并发度上限 | 假设 `min(max(ProcessInfo.processInfo.activeProcessorCount - 1, 1), 4)`，与主线程竞争更低；备选按 `QoS` 分池（交互 `.userInitiated` 独立于预取 `.utility`） | @layout-render | 待确认 |
-| 瓦片绘制是否默认支持 `P3` 广色域 (`16bpc`) | 假设默认 `standard` (`8bpc` / `4 B/px`) 以控制半数显存，仅当宿主显式设置 `prefersExtendedRange = true` 时按像素预算加倍扣费 | @layout-render / @editor-uikit | 待确认 |
+| `BSTextCompat` 中 `TextLayout` 对外 `@objc` 兼容期长度 | 假设 3.0.x 保留完整只读桥接壳（由 `BSLayoutSnapshot` 投影生成），3.1 标记 deprecated，4.0 移除 | @oss-arch / @coordinator | 已确认（保留 3.0.x `bs_snapshot` 桥接） |
+| 段落增量引擎在 `exclusionPaths` 场景是否尝试局部段失效 | 假设 3.0 阶段 `exclusionPaths`、`path != nil`、`isVerticalForm == true` 统一回退整容器排版；待 3.1 视真实长文环绕图需求再评估 Y 区间相交局部重排 | @layout-render / @editor-uikit | 已确认并落地（自动回退 + 遥测记录） |
+| 并发排版调度器默认最大并发度上限 | 假设 `min(max(ProcessInfo.processInfo.activeProcessorCount - 1, 1), 4)`，与主线程竞争更低；备选按 `QoS` 分池（交互 `.userInitiated` 独立于预取 `.utility`） | @layout-render | 已确认并落地（默认 1–4 并发） |
+| 瓦片绘制是否默认支持 `P3` 广色域 (`16bpc`) | 假设默认 `standard` (`8bpc` / `4 B/px`) 以控制半数显存，仅当宿主显式设置 `prefersExtendedRange = true` 时按像素预算加倍扣费 | @layout-render / @editor-uikit | 已确认并落地（默认 `8bpc`） |
 
 **TODO（技术评审会议上记录的待办事项）：**
 

@@ -77,6 +77,7 @@ extension BSTextView {
         _inputDelegate?.textWillChange(self)
 
         mutation(_innerText)
+        _invalidateIncrementalLayout()
         _parseText()
 
         let targetSelection = newSelection ?? _selectedTextRange.asRange
@@ -110,6 +111,7 @@ extension BSTextView {
             _inputDelegate?.textWillChange(self)
         }
         let newRange = NSRange(location: range.asRange.location, length: text.utf16.count)
+        _recordEditDelta(editedRangeBefore: range.asRange, replacementLength: newRange.length)
         _innerText.replaceCharacters(in: range.asRange, with: text)
         _innerText._bs_removeDiscontinuousAttributes(in: newRange)
 
@@ -236,6 +238,9 @@ extension BSTextView {
             _inputDelegate?.textWillChange(self)
             let textChanged = textParser.parseText(_innerText, selectedRange: &newRange)
             _inputDelegate?.textDidChange(self)
+            if textChanged {
+                _invalidateIncrementalLayout()
+            }
             
             let newTextRange = _correctedTextRange(TextRange(range: newRange)) ?? _selectedTextRange
             
@@ -301,6 +306,7 @@ extension BSTextView {
     /// Returns the `root` view controller (returns nil if not found).
     /// Clear the undo and redo stack, and capture current state as baseline.
     internal func _resetUndoAndRedoStack() {
+        _invalidateIncrementalLayout()
         _undoManager.reset(baseline: _innerText, selectedRange: _selectedTextRange.asRange)
         _lastTypeRange = _selectedTextRange.asRange
     }
@@ -340,6 +346,7 @@ extension BSTextView {
         _inputDelegate?.selectionWillChange(self)
         _inputDelegate?.textWillChange(self)
         _innerText = (text.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: text)
+        _invalidateIncrementalLayout()
         _setAttributedText((_innerText.copy() as? NSAttributedString) ?? _innerText)
         let targetRange = TextRange(range: selectedRange)
         _selectedTextRange = _correctedTextRange(targetRange) ?? TextRange(range: NSRange(location: 0, length: 0))

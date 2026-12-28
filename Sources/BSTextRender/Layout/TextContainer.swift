@@ -367,6 +367,33 @@ public final class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding,
     public static var supportsSecureCoding: Bool {
         return true
     }
+
+    /// Exports an immutable `BSContainerSpec` snapshot suitable for `BSParagraphLayoutEngine` and `BSLayoutCache`.
+    public func toContainerSpec() -> BSContainerSpec {
+        let s = storage.withLockUnchecked { $0 }
+        let fixedHeight = (s.linePositionModifier as? TextLinePositionSimpleModifier)?.fixedLineHeight
+        var fingerprint: UInt64 = 0
+        if let token = s.truncationToken {
+            var hasher = Hasher()
+            hasher.combine(token.length)
+            hasher.combine(token.string)
+            hasher.combine(token.hash)
+            fingerprint = UInt64(bitPattern: Int64(hasher.finalize()))
+        }
+        return BSContainerSpec(
+            size: s.size,
+            insets: s.insets.bs_edgeInsets,
+            path: s.path?.cgPath,
+            exclusionPaths: s.exclusionPaths?.map(\.cgPath) ?? [],
+            pathLineWidth: s.pathLineWidth,
+            pathFillEvenOdd: s.pathFillEvenOdd,
+            isVerticalForm: s.isVerticalForm,
+            maximumNumberOfRows: s.maximumNumberOfRows,
+            truncationType: s.truncationType,
+            fixedLineHeight: fixedHeight,
+            truncationTokenFingerprint: fingerprint
+        )
+    }
 }
 
 /**

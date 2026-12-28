@@ -332,6 +332,7 @@ final class BSTextP0RegressionTests: XCTestCase {
         XCTAssertGreaterThan(fittedSize.height, label.bounds.height)
     }
 
+    @MainActor
     func testLabelHighlightTapIsSuppressedWhenTouchIsCancelled() {
         XCTAssertFalse(BSLabel._shouldInvokeHighlightTap(wasTouchCancelled: true, touchMoved: false, touchStillInsideHighlight: true))
         XCTAssertTrue(BSLabel._shouldInvokeHighlightTap(wasTouchCancelled: false, touchMoved: false, touchStillInsideHighlight: true))

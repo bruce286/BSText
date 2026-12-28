@@ -89,6 +89,69 @@ extension TextLayout {
             TextDrawDebug(self, context: c, size: size, point: point, op: debug)
         }
     }
+
+    /// Renders only lines and attachments intersecting `clipRect` using an explicit `UITraitCollection`.
+    public func drawClipped(
+        in context: CGContext?,
+        size: CGSize,
+        point: CGPoint,
+        clipRect: CGRect,
+        resolvedTraitCollection: UITraitCollection,
+        debug: TextDebugOption? = nil,
+        cancel: (() -> Bool)? = nil
+    ) {
+        resolvedTraitCollection.performAsCurrent {
+            if needDrawBlockBorder, let c = context {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawBlockBorder(self, context: c, size: size, point: point, clipRect: clipRect, cancel: cancel)
+            }
+
+            if needDrawBackgroundBorder, let c = context {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawBorder(self, context: c, size: size, point: point, type: .backgound, clipRect: clipRect, cancel: cancel)
+            }
+
+            if needDrawShadow, let c = context {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawShadow(self, context: c, size: size, point: point, clipRect: clipRect, cancel: cancel)
+            }
+
+            if needDrawUnderline, let c = context {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawDecoration(self, context: c, size: size, point: point, type: .underline, clipRect: clipRect, cancel: cancel)
+            }
+
+            if needDrawText, let c = context {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawText(self, context: c, size: size, point: point, clipRect: clipRect, cancel: cancel)
+            }
+
+            if needDrawAttachment && context != nil {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawAttachment(self, context: context, size: size, point: point, targetView: nil, targetLayer: nil, clipRect: clipRect, cancel: cancel)
+            }
+
+            if needDrawInnerShadow, let c = context {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawInnerShadow(self, context: c, size: size, point: point, clipRect: clipRect, cancel: cancel)
+            }
+
+            if needDrawStrikethrough, let c = context {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawDecoration(self, context: c, size: size, point: point, type: .strikethrough, clipRect: clipRect, cancel: cancel)
+            }
+
+            if needDrawBorder, let c = context {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawBorder(self, context: c, size: size, point: point, type: .normal, clipRect: clipRect, cancel: cancel)
+            }
+
+            if let d = debug?.needDrawDebug, d, let c = context {
+                if let _cancel = cancel, _cancel() { return }
+                TextDrawDebug(self, context: c, size: size, point: point, op: debug, clipRect: clipRect)
+            }
+        }
+    }
     
     /**
      Draw the layout text and image (without view or layer attachments).
@@ -269,7 +332,8 @@ private func TextDrawRun(line: TextLine, run: CTRun, context: CGContext, size: C
             if isVertical {
                 let runStrIdx = UnsafeMutablePointer<CFIndex>.allocate(capacity: glyphCount + 1)
                 CTRunGetStringIndices(run, CFRangeMake(0, 0), runStrIdx)
-                let runStrRange: CFRange = CTRunGetStringRange(run)
+                let localRunStrRange: CFRange = CTRunGetStringRange(run)
+                let runStrRange = CFRange(location: localRunStrRange.location + line.ctStringOffset, length: localRunStrRange.length)
                 runStrIdx[glyphCount] = runStrRange.location + runStrRange.length
                 let glyphAdvances = UnsafeMutablePointer<CGSize>.allocate(capacity: glyphCount)
                 CTRunGetAdvances(run, CFRangeMake(0, 0), glyphAdvances)
@@ -598,7 +662,13 @@ private func TextDrawLineStyle(context: CGContext, length: CGFloat, lineWidth: C
     context.restoreGState()
 }
 
-private func TextDrawText(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, cancel: (() -> Bool)? = nil) {
+@inline(__always)
+private func TextLineIntersectsClip(_ line: TextLine, point: CGPoint, clipRect: CGRect?) -> Bool {
+    guard let clipRect = clipRect else { return true }
+    return line.bounds.offsetBy(dx: point.x, dy: point.y).intersects(clipRect)
+}
+
+private func TextDrawText(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, clipRect: CGRect? = nil, cancel: (() -> Bool)? = nil) {
     context.saveGState()
     do {
         context.translateBy(x: point.x, y: point.y)
@@ -609,9 +679,15 @@ private func TextDrawText(_ layout: TextLayout, context: CGContext, size: CGSize
         let lines = layout.lines
         
         for l in lines {
+            if let _cancel = cancel, _cancel() {
+                break
+            }
             var line = l
             if let tmpL = layout.truncatedLine, tmpL.index == line.index {
                 line = tmpL
+            }
+            if !TextLineIntersectsClip(line, point: point, clipRect: clipRect) {
+                continue
             }
             let lineRunRanges = line.verticalRotateRange
             let posX: CGFloat = line.position.x
@@ -624,9 +700,6 @@ private func TextDrawText(_ layout: TextLayout, context: CGContext, size: CGSize
                 context.textPosition = CGPoint(x: posX, y: posY)
                 TextDrawRun(line: line, run: run, context: context, size: size, isVertical: isVertical, runRanges: lineRunRanges?[r], verticalOffset: verticalOffset)
             }
-            if let _cancel = cancel, _cancel() {
-                break
-            }
         }
         // Use this to draw frame for test/debug.
         // CGContextTranslateCTM(context, verticalOffset, size.height);
@@ -635,7 +708,7 @@ private func TextDrawText(_ layout: TextLayout, context: CGContext, size: CGSize
     context.restoreGState()
 }
 
-private func TextDrawBlockBorder(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, cancel: (() -> Bool)? = nil) {
+private func TextDrawBlockBorder(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, clipRect: CGRect? = nil, cancel: (() -> Bool)? = nil) {
     
     context.saveGState()
     context.translateBy(x: point.x, y: point.y)
@@ -651,6 +724,10 @@ private func TextDrawBlockBorder(_ layout: TextLayout, context: CGContext, size:
         var line = lines[l]
         if let tmpL = layout.truncatedLine, tmpL.index == line.index {
             line = tmpL
+        }
+        if !TextLineIntersectsClip(line, point: point, clipRect: clipRect) {
+            l += 1
+            continue
         }
         let runs = CTLineGetGlyphRuns(line.ctLine!)
         let rMax = CFArrayGetCount(runs)
@@ -719,7 +796,7 @@ private func TextDrawBlockBorder(_ layout: TextLayout, context: CGContext, size:
     context.restoreGState()
 }
 
-private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, type: TextBorderType, cancel: (() -> Bool)? = nil) {
+private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, type: TextBorderType, clipRect: CGRect? = nil, cancel: (() -> Bool)? = nil) {
     
     context.saveGState()
     context.translateBy(x: point.x, y: point.y)
@@ -738,6 +815,10 @@ private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSi
         var line = lines[l]
         if let tmpL = layout.truncatedLine, tmpL.index == line.index {
             line = tmpL
+        }
+        if !needJumpRun && !TextLineIntersectsClip(line, point: point, clipRect: clipRect) {
+            l += 1
+            continue
         }
         let runs = CTLineGetGlyphRuns(line.ctLine!)
         var r = 0, rMax = CFArrayGetCount(runs)
@@ -762,11 +843,12 @@ private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSi
                 r += 1
                 continue
             }
-            let runRange: CFRange = CTRunGetStringRange(run)
-            if runRange.location == kCFNotFound || runRange.length == 0 {
+            let localRunRange: CFRange = CTRunGetStringRange(run)
+            if localRunRange.location == kCFNotFound || localRunRange.length == 0 {
                 r += 1
                 continue
             }
+            let runRange = CFRange(location: localRunRange.location + line.ctStringOffset, length: localRunRange.length)
             if runRange.location + runRange.length > layout.text?.length ?? 0 {
                 r += 1
                 continue
@@ -869,7 +951,7 @@ private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSi
     context.restoreGState()
 }
 
-private func TextDrawDecoration(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, type: TextDecorationType, cancel: (() -> Bool)? = nil) {
+private func TextDrawDecoration(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, type: TextDecorationType, clipRect: CGRect? = nil, cancel: (() -> Bool)? = nil) {
     
     let lines = layout.lines
     context.saveGState()
@@ -886,6 +968,9 @@ private func TextDrawDecoration(_ layout: TextLayout, context: CGContext, size: 
         var line = lines[l]
         if let tmpL = layout.truncatedLine, tmpL.index == line.index {
             line = tmpL
+        }
+        if !TextLineIntersectsClip(line, point: point, clipRect: clipRect) {
+            continue
         }
         let runs = CTLineGetGlyphRuns(line.ctLine!)
         let rMax = CFArrayGetCount(runs)
@@ -913,8 +998,9 @@ private func TextDrawDecoration(_ layout: TextLayout, context: CGContext, size: 
             if !needDrawUnderline && !needDrawStrikethrough {
                 continue
             }
-            let runRange: CFRange = CTRunGetStringRange(run)
-            if runRange.location == kCFNotFound || runRange.length == 0 { continue }
+            let localRunRange: CFRange = CTRunGetStringRange(run)
+            if localRunRange.location == kCFNotFound || localRunRange.length == 0 { continue }
+            let runRange = CFRange(location: localRunRange.location + line.ctStringOffset, length: localRunRange.length)
             if runRange.location + runRange.length > layout.text!.length {
                 continue
             }
@@ -1018,7 +1104,7 @@ private func TextDrawDecoration(_ layout: TextLayout, context: CGContext, size: 
     context.restoreGState()
 }
 
-private func TextDrawAttachment(_ layout: TextLayout, context: CGContext?, size: CGSize, point: CGPoint, targetView: UIView?, targetLayer: CALayer?, cancel: (() -> Bool)? = nil) {
+private func TextDrawAttachment(_ layout: TextLayout, context: CGContext?, size: CGSize, point: CGPoint, targetView: UIView?, targetLayer: CALayer?, clipRect: CGRect? = nil, cancel: (() -> Bool)? = nil) {
     
     let isVertical = layout.container.isVerticalForm
     let verticalOffset: CGFloat = isVertical ? (size.width - layout.container.size.width) : 0
@@ -1074,6 +1160,9 @@ private func TextDrawAttachment(_ layout: TextLayout, context: CGContext?, size:
         rect = rect?.standardized
         rect?.origin.x += point.x + verticalOffset
         rect?.origin.y += point.y
+        if let clipRect = clipRect, let r = rect, !r.intersects(clipRect) {
+            continue
+        }
         if image != nil {
             if let ref = image!.cgImage {
                 context?.saveGState()
@@ -1097,7 +1186,7 @@ private func TextDrawAttachment(_ layout: TextLayout, context: CGContext?, size:
     }
 }
 
-private func TextDrawShadow(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, cancel: (() -> Bool)? = nil) {
+private func TextDrawShadow(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, clipRect: CGRect? = nil, cancel: (() -> Bool)? = nil) {
     
     // move out of context. (0xFFFF is just a random large number)
     let offsetAlterX: CGFloat = size.width + 0xffff
@@ -1118,6 +1207,9 @@ private func TextDrawShadow(_ layout: TextLayout, context: CGContext, size: CGSi
             var line = lines[l]
             if let tmp = layout.truncatedLine, tmp.index == line.index {
                 line = tmp
+            }
+            if !TextLineIntersectsClip(line, point: point, clipRect: clipRect) {
+                continue
             }
             let lineRunRanges = line.verticalRotateRange
             let linePosX = line.position.x
@@ -1161,7 +1253,7 @@ private func TextDrawShadow(_ layout: TextLayout, context: CGContext, size: CGSi
     context.restoreGState()
 }
 
-private func TextDrawInnerShadow(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, cancel: (() -> Bool)? = nil) {
+private func TextDrawInnerShadow(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, clipRect: CGRect? = nil, cancel: (() -> Bool)? = nil) {
     
     context.saveGState()
     context.translateBy(x: point.x, y: point.y)
@@ -1181,6 +1273,9 @@ private func TextDrawInnerShadow(_ layout: TextLayout, context: CGContext, size:
         var line = lines[l]
         if let tmp = layout.truncatedLine, tmp.index == line.index {
             line = tmp
+        }
+        if !TextLineIntersectsClip(line, point: point, clipRect: clipRect) {
+            continue
         }
         let lineRunRanges = line.verticalRotateRange
         let linePosX = line.position.x
@@ -1247,7 +1342,7 @@ private func TextDrawInnerShadow(_ layout: TextLayout, context: CGContext, size:
     context.restoreGState()
 }
 
-private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, op: TextDebugOption?) {
+private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSize, point: CGPoint, op: TextDebugOption?, clipRect: CGRect? = nil) {
     
     let resolvedTraits = UITraitCollection.current
     func drawDebugNumber(_ text: String, color: UIColor, at position: CGPoint) {
@@ -1344,6 +1439,9 @@ private func TextDrawDebug(_ layout: TextLayout, context: CGContext, size: CGSiz
         var line = lines[l]
         if let tmp = layout.truncatedLine, tmp.index == line.index {
             line = tmp
+        }
+        if !TextLineIntersectsClip(line, point: point, clipRect: clipRect) {
+            continue
         }
         let lineBounds = line.bounds
         if let fillColor = op?.ctLineFillColor {

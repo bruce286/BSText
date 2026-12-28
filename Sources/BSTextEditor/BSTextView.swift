@@ -362,6 +362,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             _inputDelegate?.selectionWillChange(self)
             _inputDelegate?.textWillChange(self)
             _innerText = text!
+            _invalidateIncrementalLayout()
             _parseText()
             _selectedTextRange = TextRange(range: NSRange(location: 0, length: _innerText.length))
             _inputDelegate?.textDidChange(self)
@@ -1050,6 +1051,54 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     internal var _editMenuInteractionStorage: AnyObject?
     internal weak var _inputDelegate: UITextInputDelegate?
     internal let _undoManager = BSTextUndoStack(maximumUndoLevel: kDefaultUndoLevelMax)
+    /// The immutable paragraph-based layout snapshot for the current layout, if available.
+    public var layoutSnapshot: BSLayoutSnapshot? {
+        return _innerLayout?.snapshot
+    }
+
+    /// Requests extended-range (HDR/10-bit) rendering when supported by the backing pipeline.
+    public var prefersExtendedRange: Bool = false {
+        didSet {
+            guard prefersExtendedRange != oldValue else { return }
+            (_containerView.layer as? TextAsyncLayer)?.prefersExtendedRange = prefersExtendedRange
+            _invalidateIncrementalLayout()
+            _containerView.setNeedsDisplay()
+            _commitUpdate()
+        }
+    }
+
+    package internal(set) var lastIncrementalDirtyParagraphCount: Int = 0
+    package internal(set) var lastIncrementalReusedParagraphCount: Int = 0
+
+    internal var _lastIncrementalSnapshot: BSLayoutSnapshot?
+    internal var _pendingEditDelta: BSLayoutEditDelta?
+    internal var _lastLayoutContainerSpec: BSContainerSpec?
+    internal var _lastLayoutTextLength: Int = 0
+
+    internal func _recordEditDelta(editedRangeBefore: NSRange, replacementLength: Int) {
+        let delta = BSLayoutEditDelta(
+            editedRangeBefore: editedRangeBefore,
+            replacementLength: replacementLength
+        )
+        if let existing = _pendingEditDelta {
+            _pendingEditDelta = existing.merged(with: delta)
+        } else {
+            _pendingEditDelta = delta
+        }
+    }
+
+    internal func _invalidateIncrementalLayout() {
+        _lastIncrementalSnapshot = nil
+        _pendingEditDelta = nil
+        _lastLayoutContainerSpec = nil
+        _lastLayoutTextLength = 0
+    }
+
+    internal func _updateVisibleViewportForTiling() {
+        let viewport = CGRect(origin: contentOffset, size: bounds.size)
+        _containerView.updateVisibleViewport(viewport)
+    }
+
     internal var _lastTypeRange: NSRange?
     
     internal lazy var state = State()
@@ -1480,6 +1529,11 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     
     internal var _effectWindow: TextEffectWindow? {
         TextEffectWindow.window(for: window?.windowScene) ?? TextEffectWindow.shared
+    }
+
+    open override func layoutSubviews() {
+        super.layoutSubviews()
+        _updateVisibleViewportForTiling()
     }
 
     open override func didMoveToWindow() {

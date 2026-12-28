@@ -7,14 +7,25 @@ on:
     branches: [master]
 
 jobs:
-  spm-and-framework-tests:
+  modular-spm-ci:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode
         run: xcodebuild -version && swift --version
+
+      - name: CoreCheck (Zero UIKit / Platform Imports)
+        run: |
+          if git grep -nE "^import (UIKit|AppKit|SwiftUI|YYImage|ObjectiveC)" Sources/BSTextCore/; then
+            echo "error: Forbidden platform import found in Sources/BSTextCore/" >&2
+            exit 1
+          fi
+          if git grep -nE "BSTextView|TextEffectWindow|TextKeyboardManager|TextMagnifier|UIPasteboard" Sources/BSTextRender/; then
+            echo "error: Editor leakage found in Sources/BSTextRender/" >&2
+            exit 1
+          fi
 
       - name: Pick iOS Simulator
         id: sim
@@ -22,35 +33,48 @@ jobs:
           UDID=$(xcrun simctl list devices available iPhone --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d.keys(), reverse=True) for x in d[k] if x['isAvailable']))")
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
 
-      - name: Test SPM Package (BSText + BSTextSwiftUI)
+      - name: Test BSTextCoreTests
+        run: |
+          xcodebuild test \
+            -scheme BSText-Package \
+            -only-testing:BSTextCoreTests \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Test BSTextRenderOnlyTests
+        run: |
+          xcodebuild test \
+            -scheme BSText-Package \
+            -only-testing:BSTextRenderOnlyTests \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Test Full SPM Package (Unit + Snapshot)
         run: |
           xcodebuild test \
             -scheme BSText-Package \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Test SPM Package (Thread Sanitizer)
+      - name: Test Full SPM Package (Thread Sanitizer)
         run: |
           xcodebuild test \
             -scheme BSText-Package \
             -enableThreadSanitizer YES \
-            -skip-testing:BSTextTests/BSTextPerformanceBenchmarks \
-            -destination "id=${{ steps.sim.outputs.udid }}" \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Test Framework Xcode Project
-        run: |
-          xcodebuild test \
-            -project Framework/BSText.xcodeproj \
-            -scheme BSText \
+            -skip-testing:BSTextUITests/BSTextPerformanceBenchmarks \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify App Extension API Compliance
         run: |
           xcodebuild build \
-            -project Framework/BSText.xcodeproj \
             -scheme BSText \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             APPLICATION_EXTENSION_API_ONLY=YES \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: XCFramework Library Evolution Smoke Build
+        run: |
+          chmod +x Scripts/build-xcframeworks.sh
+          ./Scripts/build-xcframeworks.sh --smoke
+          ./Scripts/build-xcframeworks.sh --clean

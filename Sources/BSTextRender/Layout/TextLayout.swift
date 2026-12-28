@@ -1,0 +1,934 @@
+//
+//  TextLayout.swift
+//  BSText
+//
+//  Created by BlueSky on 2018/12/5.
+//  Copyright © 2019 GeekBruce. All rights reserved.
+//
+
+import BSTextCore
+import UIKit
+
+package final class UncheckedAttributedStringBox: @unchecked Sendable {
+    package let value: NSAttributedString
+    package init(_ value: NSAttributedString) {
+        self.value = (value.copy() as? NSAttributedString) ?? value
+    }
+}
+
+private final class UncheckedMainThreadReleaseBox: @unchecked Sendable {
+    let objects: [AnyObject]
+    init(_ objects: [AnyObject]) { self.objects = objects }
+}
+
+package struct RowEdge {
+    var head: CGFloat = 0
+    var foot: CGFloat = 0
+}
+
+/**
+ TextLayout class is a readonly class stores text layout result.
+ All the property in this class is readonly, and should not be changed.
+ The methods in this class is thread-safe (except some of the draw methods).
+ 
+ example: (layout with a circle exclusion path)
+ 
+ ┌──────────────────────────┐  <------ container
+ │ [--------Line0--------]  │  <- Row0
+ │ [--------Line1--------]  │  <- Row1
+ │ [-Line2-]     [-Line3-]  │  <- Row2
+ │ [-Line4]       [Line5-]  │  <- Row3
+ │ [-Line6-]     [-Line7-]  │  <- Row4
+ │ [--------Line8--------]  │  <- Row5
+ │ [--------Line9--------]  │  <- Row6
+ └──────────────────────────┘
+ */
+public class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
+    
+    // MARK: - Text layout attributes
+    
+    ///=============================================================================
+    /// @name Text layout attributes
+    ///=============================================================================
+    
+    ///< The text container
+    @objc public private(set) lazy var container = TextContainer()
+    ///< The full text
+    @objc public private(set) var text: NSAttributedString?
+    ///< The text range in full text
+    @objc public private(set) var range = NSRange(location: 0, length: 0)
+    ///< CTFrameSetter
+    @objc public private(set) lazy var frameSetter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: ""))
+    ///< CTFrame
+    @objc public private(set) lazy var frame: CTFrame = {
+        let ctSetter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: ""))
+        let ctFrame = CTFramesetterCreateFrame(ctSetter, TextUtilities.textCFRange(from: NSRange(location: 0, length: 0)), UIBezierPath().cgPath, [:] as CFDictionary)
+        return ctFrame
+    }()
+    ///< Array of `TextLine`, no truncated
+    @objc public private(set) lazy var lines: [TextLine] = []
+    ///< TextLine with truncated token, or nil
+    @objc public private(set) var truncatedLine: TextLine?
+    ///< Array of `TextAttachment`
+    @objc public private(set) var attachments: [TextAttachment]?
+    ///< Array of NSRange(wrapped by NSValue) in text
+    @objc public private(set) var attachmentRanges: [NSValue]?
+    ///< Array of CGRect(wrapped by NSValue) in container
+    @objc public private(set) var attachmentRects: [NSValue]?
+    ///< Set of Attachment (UIImage/UIView/CALayer)
+    @objc public private(set) var attachmentContentsSet: Set<AnyHashable>?
+    ///< Number of rows
+    @objc public private(set) var rowCount: Int = 0
+    ///< Visible text range
+    @objc public private(set) lazy var visibleRange = NSRange(location: 0, length: 0)
+    ///< Bounding rect (glyphs)
+    @objc public private(set) var textBoundingRect = CGRect.zero
+    ///< Bounding size (glyphs and insets, ceil to pixel)
+    @objc public private(set) var textBoundingSize = CGSize.zero
+    ///< Has highlight attribute
+    @objc public private(set) var containsHighlight = false
+    ///< Has block border attribute
+    @objc public private(set) var needDrawBlockBorder = false
+    
+    ///< Has background border attribute
+    @objc public private(set) var needDrawBackgroundBorder = false
+    ///< Has shadow attribute
+    @objc public private(set) var needDrawShadow = false
+    ///< Has underline attribute
+    @objc public private(set) var needDrawUnderline = false
+    ///< Has visible text
+    @objc public private(set) var needDrawText = false
+    ///< Has attachment attribute
+    @objc public private(set) var needDrawAttachment = false
+    ///< Has inner shadow attribute
+    @objc public private(set) var needDrawInnerShadow = false
+    ///< Has strickthrough attribute
+    @objc public private(set) var needDrawStrikethrough = false
+    ///< Has border attribute
+    @objc public private(set) var needDrawBorder = false
+    ///< Whether the text does not fit in the container.
+    @objc public private(set) var needTruncation = false
+    
+    package var lineRowsIndex: [Int] = []
+    ///< top-left origin
+    package var lineRowsEdge: [RowEdge] = []
+    
+    
+    private override init() {
+        super.init()
+    }
+    
+    private convenience init(container: TextContainer) {
+        self.init()
+        self.container = container
+    }
+
+    deinit {
+        guard !Thread.isMainThread else { return }
+        var objectsToRelease: [AnyObject] = []
+        if let contents = attachmentContentsSet {
+            for item in contents {
+                if item is UIView || item is CALayer {
+                    objectsToRelease.append(item as AnyObject)
+                }
+            }
+        }
+        if let atts = attachments {
+            for attachment in atts {
+                if let content = attachment.content, (content is UIView || content is CALayer) {
+                    let obj = content as AnyObject
+                    if !objectsToRelease.contains(where: { $0 === obj }) {
+                        objectsToRelease.append(obj)
+                    }
+                }
+            }
+        }
+        guard !objectsToRelease.isEmpty else { return }
+        let box = UncheckedMainThreadReleaseBox(objectsToRelease)
+        DispatchQueue.main.async {
+            _ = box.objects
+        }
+    }
+    
+    // MARK: - Generate text layout
+    ///=============================================================================
+    /// @name Generate text layout
+    ///=============================================================================
+    /**
+     Generate a layout with the given container size and text.
+     
+     @param containerSize The text container's size
+     @param text The text (if nil, returns nil).
+     @return A new layout, or nil when an error occurs.
+     */
+    @objc(initWithContainerSize:text:)
+    public convenience init?(containerSize: CGSize, text: NSAttributedString?) {
+        let container = TextContainer.container(with: containerSize)
+        self.init(container: container, text: text)
+    }
+    
+    /**
+     Generate a layout with the given container and text.
+     
+     @param container The text container (if nil, returns nil).
+     @param text      The text (if nil, returns nil).
+     @return A new layout, or nil when an error occurs.
+     */
+    @objc(initWithContainer:text:)
+    public convenience init?(container: TextContainer?, text: NSAttributedString?) {
+        self.init(container: container, text: text, range: NSRange(location: 0, length: text?.length ?? 0))
+    }
+    
+    /**
+     Generate a layout with the given container and text.
+     
+     @param container The text container (if nil, returns nil).
+     @param text      The text (if nil, returns nil).
+     @param range     The text range (if out of range, returns nil). If the
+     length of the range is 0, it means the length is no limit.
+     @return A new layout, or nil when an error occurs.
+     */
+    @objc(initWithContainer:text:range:)
+    public convenience init?(container: TextContainer?, text: NSAttributedString?, range: NSRange) {
+        
+        guard let t = text?.mutableCopy() as? NSMutableAttributedString, let c = container?.copy() as? TextContainer else {
+            return nil
+        }
+        if range.location + range.length > t.length {
+            return nil
+        }
+        self.init(container: c)
+        
+        var cgPath: CGPath
+        var cgPathBox = CGRect.zero
+        var isVerticalForm = false
+        var rowMaySeparated = false
+        var frameAttrs = [AnyHashable : AnyObject]()
+        
+        
+        var ctLines: CFArray? = nil
+        var lineOrigins: UnsafeMutablePointer<CGPoint>? = nil
+        var lineCount: Int = 0
+        var lines_ = [TextLine]()
+        var attachments_: [TextAttachment]? = nil
+        var attachmentRanges_: [NSValue]? = nil
+        var attachmentRects_: [NSValue]? = nil
+        var attachmentContentsSet_: Set<AnyHashable>? = nil
+        var needTruncation = false
+        var truncationToken: NSAttributedString? = nil
+        var truncatedLine_: TextLine? = nil
+        var lineRowsEdge_ = [RowEdge]()
+        var lineRowsIndex_ = [Int]()
+        
+        var maximumNumberOfRows: Int = 0
+        var constraintSizeIsExtended = false
+        var constraintRectBeforeExtended = CGRect.zero
+        
+        c.readonly = true
+        maximumNumberOfRows = c.maximumNumberOfRows
+        
+        if needFixJoinedEmojiBug {
+            t._bs_setClearColorToJoinedEmoji()
+        }
+        
+        self.text = (t.copy() as? NSAttributedString) ?? text
+        self.container = c
+        self.range = range
+        isVerticalForm = c.isVerticalForm
+        // set cgPath and cgPathBox
+        if c.path == nil && (c.exclusionPaths?.count ?? 0) == 0 {
+            if c.size.width <= 0 || c.size.height <= 0 {
+                lineOrigins?.deallocate()
+                return nil
+            }
+            var rect = CGRect.zero
+            rect.size = c.size
+            if needFixLayoutSizeBug && !c.isVerticalForm {
+                constraintSizeIsExtended = true
+                constraintRectBeforeExtended = rect.inset(by: c.insets)
+                constraintRectBeforeExtended = constraintRectBeforeExtended.standardized
+                rect.size.height = TextContainer.textContainerMaxSize.height
+            }
+            rect = rect.inset(by: c.insets)
+            rect = rect.standardized
+            cgPathBox = rect
+            rect = rect.applying(CGAffineTransform(scaleX: 1, y: -1))
+            cgPath = CGPath(rect: rect, transform: nil) // let CGPathIsRect() returns true
+            
+        } else if (c.path != nil) && c.path!.cgPath.isRect(&cgPathBox) && c.exclusionPaths?.count ?? 0 == 0 {
+            
+            let rect: CGRect = cgPathBox.applying(CGAffineTransform(scaleX: 1, y: -1))
+            cgPath = CGPath(rect: rect, transform: nil) // let CGPathIsRect() returns true
+            
+        } else {
+            rowMaySeparated = true
+            var path: CGMutablePath
+            if c.path != nil {
+                path = c.path!.cgPath.mutableCopy()!
+            } else {
+                var rect = CGRect.zero
+                rect.size = c.size
+                rect = rect.inset(by: c.insets)
+                let rectPath = CGPath(rect: rect, transform: nil)
+                path = rectPath.mutableCopy()!
+            }
+            if true {   // path != nil
+                if let e = self.container.exclusionPaths {
+                    for onePath in e {
+                        path.addPath(onePath.cgPath, transform: .identity)
+                    }
+                }
+                cgPathBox = path.boundingBoxOfPath
+                var trans = CGAffineTransform(scaleX: 1, y: -1)
+                let transPath = path.mutableCopy(using: &trans)!
+                path = transPath
+            }
+            cgPath = path
+        }
+        
+        // frame setter config
+        if c.pathFillEvenOdd == false {
+            frameAttrs[kCTFramePathFillRuleAttributeName] = NSNumber(value: CTFramePathFillRule.windingNumber.rawValue)
+        }
+        if c.pathLineWidth > 0 {
+            frameAttrs[kCTFramePathWidthAttributeName] = NSNumber(value: Float(c.pathLineWidth))
+        }
+        if c.isVerticalForm == true {
+            frameAttrs[kCTFrameProgressionAttributeName] = NSNumber(value: CTFrameProgression.rightToLeft.rawValue)
+        }
+        // Build a CoreText-safe copy with TextHighlight stripped and TextAttachment moved to a side table
+        // so CoreText's internal caches cannot retain UIView/CALayer attachments or highlight closures.
+        var attachmentTable: [TextAttachment] = []
+        func sanitizeForCoreText(_ source: NSAttributedString) -> NSMutableAttributedString {
+            let sanitized = (source.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: source)
+            let fullLength = sanitized.length
+            guard fullLength > 0 else { return sanitized }
+            var highlightRanges: [NSRange] = []
+            var attachmentEntries: [(NSRange, TextAttachment)] = []
+            sanitized.enumerateAttributes(in: NSRange(location: 0, length: fullLength), options: []) { attrs, attrRange, _ in
+                if attrs[NSAttributedString.Key(rawValue: TextAttribute.textHighlightAttributeName)] != nil {
+                    highlightRanges.append(attrRange)
+                }
+                if let attachment = attrs[NSAttributedString.Key(rawValue: TextAttribute.textAttachmentAttributeName)] as? TextAttachment {
+                    attachmentEntries.append((attrRange, attachment))
+                }
+            }
+            let highlightKey = NSAttributedString.Key(rawValue: TextAttribute.textHighlightAttributeName)
+            let attachmentKey = NSAttributedString.Key(rawValue: TextAttribute.textAttachmentAttributeName)
+            let indexKey = NSAttributedString.Key(rawValue: BSTextAttachmentIndexAttributeName)
+            for hr in highlightRanges {
+                sanitized.removeAttribute(highlightKey, range: hr)
+            }
+            for (ar, attachment) in attachmentEntries {
+                let idx = attachmentTable.count
+                attachmentTable.append(attachment)
+                sanitized.removeAttribute(attachmentKey, range: ar)
+                sanitized.addAttribute(indexKey, value: NSNumber(value: idx), range: ar)
+            }
+            return sanitized
+        }
+        let ctText = sanitizeForCoreText(t)
+
+        // create CoreText objects
+        let ctSetter = CTFramesetterCreateWithAttributedString(ctText)
+        let ctFrame = CTFramesetterCreateFrame(ctSetter, TextUtilities.textCFRange(from: range), cgPath, frameAttrs as CFDictionary)
+        
+        ctLines = CTFrameGetLines(ctFrame)
+        lineCount = CFArrayGetCount(ctLines)
+        if lineCount > 0 {
+            lineOrigins = UnsafeMutablePointer<CGPoint>.allocate(capacity: lineCount)
+            CTFrameGetLineOrigins(ctFrame, CFRangeMake(0, lineCount), lineOrigins!)
+        }
+        
+        var textBoundingRect_ = CGRect.zero
+        var hasBoundingRect = false
+        var textBoundingSize_ = CGSize.zero
+        var rowIdx: Int = -1
+        var rowCount_: Int = 0
+        var lastRect = CGRect(x: 0, y: CGFloat(-Float.greatestFiniteMagnitude), width: 0, height: 0)
+        var lastPosition = CGPoint(x: 0, y: CGFloat(-Float.greatestFiniteMagnitude))
+        if isVerticalForm {
+            lastRect = CGRect(x: CGFloat(Float.greatestFiniteMagnitude), y: 0, width: 0, height: 0)
+            lastPosition = CGPoint(x: CGFloat(Float.greatestFiniteMagnitude), y: 0)
+        }
+        
+        
+        // calculate line frame
+        var lineCurrentIdx: Int = 0;
+        for i in 0..<lineCount {
+            let ctLine = unsafeBitCast(CFArrayGetValueAtIndex(ctLines, i), to: CTLine.self)
+            let ctRuns = CTLineGetGlyphRuns(ctLine)
+            if CFArrayGetCount(ctRuns) == 0 {
+                continue
+            }
+            // CoreText coordinate system
+            let ctLineOrigin: CGPoint = lineOrigins![i]
+            // UIKit coordinate system
+            var position = CGPoint.zero
+            position.x = cgPathBox.origin.x + ctLineOrigin.x
+            position.y = cgPathBox.size.height + cgPathBox.origin.y - ctLineOrigin.y
+            let line = TextLine.lineWith(ctLine: ctLine, position: position, vertical: isVerticalForm, attachments: attachmentTable.isEmpty ? nil : attachmentTable)
+            let rect: CGRect = line.bounds
+            if constraintSizeIsExtended {
+                if isVerticalForm {
+                    if rect.origin.x + rect.size.width > constraintRectBeforeExtended.origin.x + constraintRectBeforeExtended.size.width {
+                        break
+                    }
+                } else {
+                    if rect.origin.y + rect.size.height > constraintRectBeforeExtended.origin.y + constraintRectBeforeExtended.size.height {
+                        break
+                    }
+                }
+            }
+            
+            var newRow = true
+            if rowMaySeparated && position.x != lastPosition.x {
+                if isVerticalForm {
+                    if rect.size.width > lastRect.size.width {
+                        if rect.origin.x > lastPosition.x && lastPosition.x > rect.origin.x - rect.size.width {
+                            newRow = false
+                        }
+                    } else {
+                        if lastRect.origin.x > position.x && position.x > lastRect.origin.x - lastRect.size.width {
+                            newRow = false
+                        }
+                    }
+                } else {
+                    if rect.size.height > lastRect.size.height {
+                        if rect.origin.y < lastPosition.y && lastPosition.y < rect.origin.y + rect.size.height {
+                            newRow = false
+                        }
+                    } else {
+                        if lastRect.origin.y < position.y && position.y < lastRect.origin.y + lastRect.size.height {
+                            newRow = false
+                        }
+                    }
+                }
+            }
+            if newRow {
+                rowIdx += 1
+            }
+            lastRect = rect
+            lastPosition = position
+            
+            line.index = lineCurrentIdx
+            line.row = rowIdx
+            lines_.append(line)
+            rowCount_ = rowIdx + 1
+            lineCurrentIdx += 1
+            if !hasBoundingRect {
+                textBoundingRect_ = rect
+                hasBoundingRect = true
+            } else {
+                if maximumNumberOfRows == 0 || rowIdx < maximumNumberOfRows {
+                    textBoundingRect_ = textBoundingRect_.union(rect)
+                }
+            }
+        }
+        
+        if rowCount_ > 0 {
+            if maximumNumberOfRows > 0 {
+                if rowCount_ > maximumNumberOfRows {
+                    needTruncation = true
+                    rowCount_ = maximumNumberOfRows
+                    repeat {
+                        let line = lines_.last
+                        if line == nil {
+                            break
+                        }
+                        if line!.row < rowCount_ {
+                            break
+                        }
+                        lines_.removeLast()
+                    } while true
+                }
+            }
+            let lastLine = lines_.last
+            if !needTruncation && (lastLine?.range.location)! + (lastLine?.range.length)! < text!.length {
+                needTruncation = true
+            }
+            // Give user a chance to modify the line's position.
+            if (c.linePositionModifier != nil) {
+                c.linePositionModifier!.modifyLines(lines_, fromText: text, in: c)
+                textBoundingRect_ = CGRect.zero
+                var i = 0, maxCount = lines_.count
+                while i < maxCount {
+                    let line = lines_[i]
+                    if i == 0 {
+                        textBoundingRect_ = line.bounds
+                    } else {
+                        textBoundingRect_ = textBoundingRect_.union(line.bounds)
+                    }
+                    i += 1
+                }
+            }
+            lineRowsEdge_ = Array(repeating: RowEdge(head: 0, foot: 0), count: rowCount_)
+            lineRowsIndex_ = Array(repeating: 0, count: rowCount_)
+            
+            var lastRowIdx: Int = -1
+            var lastHead: CGFloat = 0
+            var lastFoot: CGFloat = 0
+            
+            var i = 0, maxCount = lines_.count
+            while i < maxCount {
+                let line = lines_[i]
+                let rect = line.bounds
+                if line.row != lastRowIdx {
+                    if lastRowIdx >= 0 {
+                        lineRowsEdge_[lastRowIdx] = RowEdge(head: lastHead, foot: lastFoot)
+                    }
+                    lastRowIdx = line.row
+                    lineRowsIndex_[lastRowIdx] = i
+                    if isVerticalForm {
+                        lastHead = rect.origin.x + rect.size.width
+                        lastFoot = lastHead - rect.size.width
+                    } else {
+                        lastHead = rect.origin.y
+                        lastFoot = lastHead + rect.size.height
+                    }
+                } else {
+                    if isVerticalForm {
+                        lastHead = max(lastHead, rect.origin.x + rect.size.width)
+                        lastFoot = min(lastFoot, rect.origin.x)
+                    } else {
+                        lastHead = min(lastHead, rect.origin.y)
+                        lastFoot = max(lastFoot, rect.origin.y + rect.size.height)
+                    }
+                }
+                i += 1
+            }
+            
+            lineRowsEdge_[lastRowIdx] = RowEdge(head: lastHead, foot: lastFoot)
+            
+            for i in 1..<rowCount_ {
+                let v0: RowEdge = lineRowsEdge_[i - 1]
+                let v1: RowEdge = lineRowsEdge_[i]
+                let tmp = (v0.foot + v1.head) * 0.5
+                lineRowsEdge_[i].head = tmp
+                lineRowsEdge_[i - 1].foot = tmp
+            }
+        }
+        
+        func computeBoundingSize(for baseRect: CGRect) -> CGSize {
+            var rect: CGRect = baseRect
+            if (c.path != nil) {
+                if c.pathLineWidth > 0 {
+                    let inset: CGFloat = c.pathLineWidth / 2
+                    rect = rect.insetBy(dx: -inset, dy: -inset)
+                }
+            } else {
+                rect = rect.inset(by: TextUtilities.textUIEdgeInsetsInvert(c.insets))
+            }
+            rect = rect.standardized
+            var size: CGSize = rect.size
+            if c.isVerticalForm {
+                size.width += c.size.width - (rect.origin.x + rect.size.width)
+            } else {
+                size.width += rect.origin.x
+            }
+            size.height += rect.origin.y
+            if size.width < 0 {
+                size.width = 0
+            }
+            if size.height < 0 {
+                size.height = 0
+            }
+            size.width = ceil(size.width)
+            size.height = ceil(size.height)
+            return size
+        }
+
+        textBoundingSize_ = computeBoundingSize(for: textBoundingRect_)
+        
+        var visibleRange_ = TextUtilities.textNSRange(from: CTFrameGetVisibleStringRange(ctFrame))
+        
+        if needTruncation {
+            let lastLine = lines_.last!
+            let lastRange = lastLine.range
+            visibleRange_.length = lastRange.location + lastRange.length - visibleRange_.location
+            
+            // create truncated line
+            if c.truncationType != TextTruncationType.none {
+                var truncationTokenLine: CTLine? = nil
+                var ctTruncationToken: NSAttributedString? = nil
+                if (c.truncationToken != nil) {
+                    truncationToken = c.truncationToken
+                    ctTruncationToken = sanitizeForCoreText(truncationToken!)
+                    truncationTokenLine = CTLineCreateWithAttributedString(ctTruncationToken! as CFAttributedString)
+                } else {
+                    let runs = CTLineGetGlyphRuns(lastLine.ctLine!)
+                    let runCount: Int = CFArrayGetCount(runs)
+                    var attrs: [NSAttributedString.Key : Any]? = nil
+                    if runCount > 0 {
+                        let run = unsafeBitCast(CFArrayGetValueAtIndex(runs, runCount - 1), to: CTRun.self)
+                        attrs = CTRunGetAttributes(run) as? [NSAttributedString.Key : Any]
+                        attrs = attrs != nil ? attrs : [NSAttributedString.Key : Any]()
+                        
+                        for k in NSMutableAttributedString._bs_allDiscontinuousAttributeKeys() {
+                            attrs!.removeValue(forKey: k)
+                        }
+                        attrs!.removeValue(forKey: NSAttributedString.Key(rawValue: BSTextAttachmentIndexAttributeName))
+                        
+                        var font = (attrs?[kCTFontAttributeName as NSAttributedString.Key] as! CTFont?)
+                        let fontSize: CGFloat = font != nil ? CTFontGetSize(font!) : 12.0
+                        let uiFont = UIFont.systemFont(ofSize: fontSize * 0.9)
+                        font = CTFontCreateWithName((uiFont.fontName as CFString?)!, uiFont.pointSize, nil)
+                        if font != nil {
+                            attrs![kCTFontAttributeName as NSAttributedString.Key] = font
+                        }
+                        let color = (attrs?[kCTForegroundColorAttributeName as NSAttributedString.Key] as! CGColor?)
+                        if let c = color, CFGetTypeID(c) == CGColor.typeID, c.alpha == 0 {
+                            // ignore clear color
+                            attrs?.removeValue(forKey: kCTForegroundColorAttributeName as NSAttributedString.Key)
+                        }
+                        if attrs == nil {
+                            attrs = [NSAttributedString.Key : Any]()
+                        }
+                    }
+                    truncationToken = NSAttributedString(string: TextAttribute.textTruncationToken, attributes: attrs)
+                    ctTruncationToken = truncationToken
+                    truncationTokenLine = CTLineCreateWithAttributedString(ctTruncationToken! as CFAttributedString)
+                }
+                
+                if (truncationTokenLine != nil) {
+                    var type: CTLineTruncationType = .end
+                    if c.truncationType == TextTruncationType.start {
+                        type = .start
+                    } else if c.truncationType == TextTruncationType.middle {
+                        type = .middle
+                    }
+                    if let lastLineText = ctText.attributedSubstring(from: lastLine.range).mutableCopy() as? NSMutableAttributedString,
+                       let ctToken = ctTruncationToken {
+                        // Trim trailing line break characters before inserting the truncation token.
+                        let tailBreakLen = TextUtilities.textLinebreakTailLength(lastLineText.string)
+                        if tailBreakLen > 0 && tailBreakLen <= lastLineText.length {
+                            lastLineText.deleteCharacters(in: NSRange(location: lastLineText.length - tailBreakLen, length: tailBreakLen))
+                        }
+                        switch c.truncationType {
+                        case .start:
+                            lastLineText.insert(ctToken, at: 0)
+                        case .middle:
+                            if lastLineText.length > 0 {
+                                let mid = lastLineText.length / 2
+                                let seqRange = (lastLineText.string as NSString).rangeOfComposedCharacterSequence(at: min(mid, lastLineText.length - 1))
+                                lastLineText.insert(ctToken, at: seqRange.location)
+                            } else {
+                                lastLineText.append(ctToken)
+                            }
+                        default:
+                            lastLineText.append(ctToken)
+                        }
+                        let ctLastLineExtend = CTLineCreateWithAttributedString(lastLineText as CFAttributedString)
+                        
+                        var truncatedWidth: CGFloat = lastLine.width > 0
+                            ? lastLine.width
+                            : (isVerticalForm ? cgPathBox.size.height : cgPathBox.size.width)
+                        var cgPathRect = CGRect.zero
+                        if cgPath.isRect(&cgPathRect) {
+                            if isVerticalForm {
+                                truncatedWidth = cgPathRect.size.height
+                            } else {
+                                truncatedWidth = cgPathRect.size.width
+                            }
+                        }
+                        
+                        if let ctTruncatedLine = CTLineCreateTruncatedLine(ctLastLineExtend, Double(truncatedWidth), type, truncationTokenLine) {
+                            truncatedLine_ = TextLine.lineWith(ctLine: ctTruncatedLine, position: lastLine.position, vertical: isVerticalForm, attachments: attachmentTable.isEmpty ? nil : attachmentTable)
+                            truncatedLine_?.index = lastLine.index
+                            truncatedLine_?.row = lastLine.row
+                            if let tBounds = truncatedLine_?.bounds, !textBoundingRect_.contains(tBounds) {
+                                textBoundingRect_ = hasBoundingRect ? textBoundingRect_.union(tBounds) : tBounds
+                                hasBoundingRect = true
+                                textBoundingSize_ = computeBoundingSize(for: textBoundingRect_)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
+        if (isVerticalForm) {
+            let rotateCharset = TextUtilities.textVerticalFormRotateCharacterSet
+            let rotateMoveCharset = TextUtilities.textVerticalFormRotateAndMoveCharacterSet
+            let lineBlock: ((TextLine?) -> Void) = { line in
+                guard let l = line, let ctl = l.ctLine else {
+                    return
+                }
+                let runs = CTLineGetGlyphRuns(ctl)
+                let runCount: Int = CFArrayGetCount(runs)
+                if runCount == 0 {
+                    return
+                }
+                line!.verticalRotateRange = [[TextRunGlyphRange]]()
+                for i in 0..<runCount {
+                    let run = unsafeBitCast(CFArrayGetValueAtIndex(runs, i), to: CTRun.self)
+                    var runRanges = [TextRunGlyphRange]()
+                    let glyphCount: Int = CTRunGetGlyphCount(run)
+                    if glyphCount == 0 {
+                        continue
+                    }
+                    
+                    let runStrIdx = UnsafeMutablePointer<CFIndex>.allocate(capacity: (glyphCount + 1))
+                    CTRunGetStringIndices(run, CFRangeMake(0, 0), runStrIdx)
+                    let runStrRange: CFRange = CTRunGetStringRange(run)
+                    runStrIdx[glyphCount] = runStrRange.location + runStrRange.length
+                    
+                    let runAttrs = CTRunGetAttributes(run) as! [String: AnyObject]
+                    let font = runAttrs[kCTFontAttributeName as String] as! CTFont
+                    let isColorGlyph: Bool = TextUtilities.textCTFontContainsColorBitmapGlyphs(font)
+                    var prevIdx: Int = 0
+                    var prevMode = TextRunGlyphDrawMode.horizontal
+                    let layoutStr = self.text!.string
+                    
+                    for g in 0..<glyphCount {
+                        var glyphRotate = false
+                        var glyphRotateMove = false
+                        let runStrLen = CFIndex(runStrIdx[g + 1] - runStrIdx[g])
+                        if isColorGlyph {
+                            glyphRotate = true
+                        } else if runStrLen == 1 {
+                            let c = (layoutStr as NSString).character(at: runStrIdx[g])
+                            glyphRotate = rotateCharset.characterIsMember(c)
+                            if glyphRotate {
+                                glyphRotateMove = rotateMoveCharset.characterIsMember(c)
+                            }
+                        } else if runStrLen > 1 {
+                            let nsLayoutStr = layoutStr as NSString
+                            let safeRange = NSRange(location: runStrIdx[g], length: runStrLen)
+                            if safeRange.location >= 0 && safeRange.location + safeRange.length <= nsLayoutStr.length {
+                                let glyphStr = nsLayoutStr.substring(with: safeRange) as NSString
+                                glyphRotate = glyphStr.rangeOfCharacter(from: rotateCharset as CharacterSet).location != NSNotFound
+                                if glyphRotate {
+                                    glyphRotateMove = glyphStr.rangeOfCharacter(from: rotateMoveCharset as CharacterSet).location != NSNotFound
+                                }
+                            }
+                        }
+                        let mode = glyphRotateMove ? TextRunGlyphDrawMode.verticalRotateMove : (glyphRotate ? TextRunGlyphDrawMode.verticalRotate : TextRunGlyphDrawMode.horizontal);
+                        if g == 0 {
+                            prevMode = mode
+                        } else if mode != prevMode {
+                            let aRange = TextRunGlyphRange.range(with: NSRange(location: prevIdx, length: g - prevIdx), drawMode: prevMode)
+                            runRanges.append(aRange)
+                            prevIdx = g
+                            prevMode = mode
+                        }
+                    }
+                    
+                    if prevIdx < glyphCount {
+                        let aRange = TextRunGlyphRange.range(with: NSRange(location: prevIdx, length: glyphCount - prevIdx), drawMode: prevMode)
+                        runRanges.append(aRange)
+                    }
+                    runStrIdx.deallocate()
+                    
+                    line!.verticalRotateRange!.append(runRanges)
+                }
+            }
+            
+            for line in lines_ {
+                lineBlock(line)
+            }
+            if (truncatedLine_ != nil) {
+                lineBlock(truncatedLine_)
+            }
+        }
+
+        self.needTruncation = needTruncation
+        
+        if visibleRange_.length > 0 {
+            self.needDrawText = true
+            let block: ((_ attrs: [AnyHashable : Any]?, _ range: NSRange, _ stop: UnsafeMutablePointer<ObjCBool>?) -> Void)? = { attrs, range, stop in
+                if attrs?[TextAttribute.textHighlightAttributeName] != nil {
+                    self.containsHighlight = true
+                }
+                if attrs?[TextAttribute.textBlockBorderAttributeName] != nil {
+                    self.needDrawBlockBorder = true
+                }
+                if attrs?[TextAttribute.textBackgroundBorderAttributeName] != nil {
+                    self.needDrawBackgroundBorder = true
+                }
+                if attrs?[TextAttribute.textShadowAttributeName] != nil || attrs?[NSAttributedString.Key.shadow] != nil {
+                    self.needDrawShadow = true
+                }
+                if attrs?[TextAttribute.textUnderlineAttributeName] != nil {
+                    self.needDrawUnderline = true
+                }
+                if attrs?[TextAttribute.textAttachmentAttributeName] != nil {
+                    self.needDrawAttachment = true
+                }
+                if attrs?[TextAttribute.textInnerShadowAttributeName] != nil {
+                    self.needDrawInnerShadow = true
+                }
+                if attrs?[TextAttribute.textStrikethroughAttributeName] != nil {
+                    self.needDrawStrikethrough = true
+                }
+                if attrs?[TextAttribute.textBorderAttributeName] != nil {
+                    self.needDrawBorder = true
+                }
+            }
+            if let aBlock = block {
+                self.text!.enumerateAttributes(in: visibleRange_, options: .longestEffectiveRangeNotRequired, using: aBlock)
+            }
+            if (truncatedLine_ != nil) {
+                if let aBlock = block {
+                    truncationToken!.enumerateAttributes(in: NSRange(location: 0, length: truncationToken!.length), options: .longestEffectiveRangeNotRequired, using: aBlock)
+                }
+            }
+        }
+        
+        attachments_ = [TextAttachment]()
+        attachmentRanges_ = [NSValue]()
+        attachmentRects_ = [NSValue]()
+        attachmentContentsSet_ = Set<AnyHashable>()
+        
+        let maxCount = lines_.count
+        for i in 0..<maxCount {
+            
+            var line = lines_[i]
+            if (truncatedLine_ != nil) && line.index == truncatedLine_!.index {
+                line = truncatedLine_!
+            }
+            if line.attachments?.count ?? 0 > 0 {
+                if let anAttachments = line.attachments {
+                    attachments_!.append(contentsOf: anAttachments)
+                }
+                if let aRanges = line.attachmentRanges {
+                    attachmentRanges_?.append(contentsOf: aRanges)
+                }
+                if let aRects = line.attachmentRects {
+                    attachmentRects_?.append(contentsOf: aRects)
+                }
+                for attachment in line.attachments! {
+                    if let aContent = attachment.content as? AnyHashable {
+                        attachmentContentsSet_!.insert(aContent)
+                    }
+                }
+            }
+        }
+        if attachments_!.count == 0 {
+            attachmentRects_ = nil
+            attachmentRanges_ = nil
+            attachments_ = nil
+        }
+        
+        self.frameSetter = ctSetter
+        self.frame = ctFrame
+        self.lines = lines_
+        self.truncatedLine = truncatedLine_
+        self.attachments = attachments_
+        self.attachmentRanges = attachmentRanges_
+        self.attachmentRects = attachmentRects_
+        self.attachmentContentsSet = attachmentContentsSet_
+        self.rowCount = rowCount_
+        self.visibleRange = visibleRange_
+        self.textBoundingRect = textBoundingRect_
+        self.textBoundingSize = textBoundingSize_
+        self.lineRowsEdge = lineRowsEdge_
+        self.lineRowsIndex = lineRowsIndex_
+        
+        lineOrigins?.deallocate()
+    }
+    
+    @objc(layoutWithContainers:text:)
+    public class func layout(with containers: [TextContainer]?, text: NSAttributedString?) -> [TextLayout]? {
+        return self.layout(with: containers, text: text, range: NSRange(location: 0, length: text?.length ?? 0))
+    }
+    
+    @objc(layoutWithContainers:text:range:)
+    public class func layout(with containers: [TextContainer]?, text: NSAttributedString?, range: NSRange) -> [TextLayout]? {
+        guard let c = containers, let t = text else {
+            return nil
+        }
+        if range.location + range.length > t.length {
+            return nil
+        }
+        var range = range
+        var layouts: [TextLayout] = []
+        let maxCount = c.count
+        for i in 0..<maxCount {
+            let container = c[i]
+            
+            guard let layout = TextLayout.init(container: container, text: text, range: range) else {
+                return nil
+            }
+            let length = range.length - layout.visibleRange.length
+            if length <= 0 {
+                range.length = 0
+                range.location = t.length
+            } else {
+                range.length = length
+                range.location += layout.visibleRange.length
+            }
+            layouts.append(layout)
+        }
+        return layouts
+    }
+    
+    /// Cooperative async background layout API suitable for Swift Concurrency & feed prefetching.
+    public class func layoutAsync(
+        container: TextContainer,
+        text: NSAttributedString,
+        range: NSRange? = nil
+    ) async -> TextLayout? {
+        guard !Task.isCancelled else { return nil }
+        guard let textCopy = text.copy() as? NSAttributedString else {
+            return nil
+        }
+        return await layoutAsync(container: container, textBox: UncheckedAttributedStringBox(textCopy), range: range)
+    }
+
+    internal class func layoutAsync(
+        container: TextContainer,
+        textBox: UncheckedAttributedStringBox,
+        range: NSRange? = nil
+    ) async -> TextLayout? {
+        guard !Task.isCancelled else { return nil }
+        guard let containerCopy = container.copy() as? TextContainer else {
+            return nil
+        }
+        let resolvedRange = range ?? NSRange(location: 0, length: textBox.value.length)
+        return await Task.detached(priority: .userInitiated) { () -> TextLayout? in
+            if Task.isCancelled { return nil }
+            let layout = BSTextLayoutCache.shared.layout(
+                container: containerCopy,
+                text: textBox.value,
+                range: resolvedRange
+            )
+            if Task.isCancelled { return nil }
+            return layout
+        }.value
+    }
+    
+    
+    // MARK: - Coding
+    public func encode(with aCoder: NSCoder) {
+        var textData: Data? = nil
+        if let aText = text {
+            textData = TextArchiver.archivedData(withRootObject: aText)
+        }
+        aCoder.encode(textData, forKey: "text")
+        aCoder.encode(container, forKey: "container")
+        aCoder.encode(NSValue(range: range), forKey: "range")
+    }
+    
+    // MARK: - NSSecureCoding
+    public static var supportsSecureCoding: Bool {
+        return true
+    }
+
+    required convenience public init?(coder aDecoder: NSCoder) {
+        let textData = aDecoder.decodeObject(of: NSData.self, forKey: "text") as Data?
+        var text: NSAttributedString? = nil
+        if let aData = textData {
+            text = TextUnarchiver.unarchiveObject(with: aData) as? NSAttributedString
+        }
+        let container = aDecoder.decodeObject(of: TextContainer.self, forKey: "container")
+        let range: NSRange = aDecoder.decodeObject(of: NSValue.self, forKey: "range")?.rangeValue ?? NSRange(location: 0, length: text?.length ?? 0)
+        self.init(container: container, text: text, range: range)
+    }
+    
+    // MARK: - Copying
+    public func copy(with zone: NSZone? = nil) -> Any {
+        return self // readonly object
+    }
+    
+}

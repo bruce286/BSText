@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>classNames</key>
+	<dict>
+		<key>BSTextPerformanceBenchmarks</key>
+		<dict>
+			<key>testBenchmark10kCharacterColdLayout</key>
+			<dict>
+				<key>description</key>
+				<string>10k char cold layout baseline (see PerformanceBaselineThresholds.json)</string>
+			</dict>
+			<key>testBenchmark10kCharacterCachedLayout</key>
+			<dict>
+				<key>description</key>
+				<string>10k char cached layout baseline (see PerformanceBaselineThresholds.json)</string>
+			</dict>
+			<key>testBenchmark200SequentialEditsUndoStack</key>
+			<dict>
+				<key>description</key>
+				<string>200 sequential edits undo delta baseline (see PerformanceBaselineThresholds.json)</string>
+			</dict>
+			<key>testBenchmarkConcurrentLayoutCacheHits</key>
+			<dict>
+				<key>description</key>
+				<string>Concurrent layout cache hit baseline (see PerformanceBaselineThresholds.json)</string>
+			</dict>
+		</dict>
+	</dict>
+	<key>version</key>
+	<integer>1</integer>
+</dict>
+</plist>

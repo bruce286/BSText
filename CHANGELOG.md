@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.0 (M1 — Modular Architecture & Swift 6 Foundation)
+
+### Architecture & Packaging
+- **6-Target modular split + umbrella compatibility module**: replaced the monolithic `BSText` target with `BSTextCore`, `BSTextRender`, `BSTextEditor`, `BSTextSwiftUI`, `BSTextYYImage`, `BSTextCompat`, and umbrella `BSText` (`@_exported import`).
+- **Zero-UIKit `BSTextCore`**: introduced platform-neutral `BSTextRenderContext`, `BSTextColorToken`, `BSTextColorPalette`, `BSTextFontDescriptor`, `BSTextEdgeInsets`, `BSTextContentFitMode`, `BSImmutableCTLine`, `BSTextCoreArchiverRegistry`, `BSTextEntityDetector`, `BSTextUndoStack`, and pure CoreText/CoreGraphics utilities (verified zero `UIKit`/`AppKit`/`SwiftUI`/`YYImage`/`ObjectiveC` imports).
+- **Isolated `BSTextRender` & `BSTextCompat`**: moved legacy `@objc` `bs_*` extensions (`NSAttributedStringExtension`, `StringExtension`) into `BSTextCompat` forwarding to internal `package _bs_*` helpers; removed `ObjectiveC` associated-object extensions from `BSTextBuilder` in favor of stored properties on `BSLabel` and `BSTextView+BSTextNamespace.swift`; decoupled `BSTextSwiftUI` with explicit `BSTextRender.BSLabel` / `BSTextEditor.BSTextView` qualification.
+- **Swift 6.0 & `iOS 16.0+` single source of truth**: upgraded `Package.swift` to `swift-tools-version: 6.0`, `platforms: [.iOS(.v16)]`, `.swiftLanguageMode(.v6)`; fixed `BSTextEditMenuInteractionDelegate` `@MainActor` isolation; replaced `ActiveRunDelegateBufferRegistry` lock with `OSAllocatedUnfairLock`; removed manual `Framework/BSText.xcodeproj` and legacy `BSText/` / `Tests/BSTextTests/`.
+- **Release & quality automation**: updated `BSText.podspec` to `3.0.0` with 6 matching subspecs, added `Scripts/build-xcframeworks.sh` (`--smoke` and full archive + `.sha256`), landed finalized architecture roadmap & RFCs under `docs/plans/`, updated `.github/workflows/ci.yml`, added `BSTextCoreTests`, `BSTextRenderOnlyTests`, offscreen RGBA `BSTextSnapshotTests`, and `.xcbaseline` / `PerformanceBaselineThresholds.json` benchmarks.
+
 ## 2.0.0
 
 ### Breaking Changes

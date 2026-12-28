@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "commitBaseline": "aa40266",
+  "thresholds": {
+    "testBenchmark10kCharacterColdLayout_maxSeconds": 2.0,
+    "testBenchmark10kCharacterCachedLayout_maxSeconds": 0.5,
+    "testBenchmark200SequentialEditsUndoStack_maxSeconds": 2.0,
+    "testBenchmarkConcurrentLayoutCacheHits_maxSeconds": 2.0
+  }
+}

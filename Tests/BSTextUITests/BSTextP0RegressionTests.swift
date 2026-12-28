@@ -251,6 +251,7 @@ final class BSTextP0RegressionTests: XCTestCase {
     }
 
     @MainActor
+    @available(*, deprecated)
     func testMagnifierAndSelectionDotOverridesWork() {
         let caret = TextMagnifier.magnifier(with: .caret)!
         let ranged = TextMagnifier.magnifier(with: .ranged)!

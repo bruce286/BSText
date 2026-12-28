@@ -37,13 +37,8 @@ import BSTextRender
 
 internal let kDefaultUndoLevelMax: Int = 20
 
-internal let kAutoScrollMinimumDuration = 0.1
 internal let kTextViewLongPressMinimumDuration = 0.5
 internal let kTextViewLongPressAllowableMovement: Float = 10.0
-
-internal let kMagnifierRangedTrackFix: CGFloat = -6
-internal let kMagnifierRangedPopoverOffset: CGFloat = 4
-internal let kMagnifierRangedCaptureOffset: CGFloat = -6
 
 internal let kTextViewHighlightFadeDuration: TimeInterval = 0.15
 
@@ -80,7 +75,7 @@ public enum TextMoveDirection : UInt {
  See NSAttributedStringExtension.swift for more convenience methods to set the attributes.
  See TextAttribute.swift and TextLayout.swift for more information.
  */
-open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollViewDelegate, TextDebugTarget, TextKeyboardObserver, NSSecureCoding {
+open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollViewDelegate, TextDebugTarget, NSSecureCoding {
     
     public lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
     public var markedTextRange: UITextRange? {
@@ -129,13 +124,14 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             }
             _setText(newValue)
             
-            _unscaledTextForDynamicType = nil
             state.selectedWithoutEdit = false
             state.deleteConfirm = false
             _endTouchTracking()
             _hideMenu()
             _resetUndoAndRedoStack()
-            replace(TextRange(range: NSRange(location: 0, length: _innerText.length)), withText: _text)
+            _replaceRangeWithUndo(TextRange(range: NSRange(location: 0, length: _innerText.length)), withText: _text, kind: .programmatic)
+            _undoCoordinator.reset(baseline: _innerText, selectedRange: _selectedTextRange.asRange)
+            _lastTypeRange = _selectedTextRange.asRange
         }
         get {
             return _text
@@ -155,10 +151,11 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             }
             _setFont(newValue)
             
-            _unscaledTextForDynamicType = nil
+            contentCoordinator.defaultFont = newValue ?? BSTextView._defaultFont
             state.typingAttributesOnce = false
             _typingAttributesHolder._bs_setAllFont(newValue)
             _innerText._bs_setAllFont(newValue)
+            _recordCoordinatorMutation(editedRange: nil, preserveUnscaledBaseline: false)
             if adjustsFontForContentSizeCategory && _innerText.length > 0 {
                 _applyDynamicTypeScalingIfNeeded()
             }
@@ -183,9 +180,11 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             }
             _setTextColor(newValue)
             
+            contentCoordinator.defaultTextColor = newValue ?? .black
             state.typingAttributesOnce = false
             _typingAttributesHolder._bs_setAllColor(newValue)
             _innerText._bs_setAllColor(newValue)
+            _recordCoordinatorMutation(editedRange: nil, preserveUnscaledBaseline: false)
             _resetUndoAndRedoStack()
             _commitUpdate()
         }
@@ -207,8 +206,10 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             }
             _setTextAlignment(newValue)
             
+            contentCoordinator.textAlignment = newValue
             _typingAttributesHolder._bs_setAllAlignment(newValue)
             _innerText._bs_setAllAlignment(newValue)
+            _recordCoordinatorMutation(editedRange: nil, preserveUnscaledBaseline: false)
             _resetUndoAndRedoStack()
             _commitUpdate()
         }
@@ -340,18 +341,25 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
                 return
             }
             _setAttributedText(newValue)
-            _unscaledTextForDynamicType = nil
             state.typingAttributesOnce = false
             
             let text = _attributedText.mutableCopy() as? NSMutableAttributedString
             if text?.length ?? 0 == 0 {
-                replace(TextRange(range: NSRange(location: 0, length: _innerText.length)), withText: "")
+                _replaceRangeWithUndo(TextRange(range: NSRange(location: 0, length: _innerText.length)), withText: "", kind: .programmatic)
+                if !state.insideUndoBlock {
+                    _undoCoordinator.reset(baseline: _innerText, selectedRange: _selectedTextRange.asRange)
+                    _lastTypeRange = _selectedTextRange.asRange
+                }
                 return
             }
-            if let should = _outerDelegate?.textView?(self, shouldChangeTextIn: NSRange(location: 0, length: _innerText.length), replacementText: text?.string ?? "") {
+            let fullOldRange = NSRange(location: 0, length: _innerText.length)
+            if let should = _outerDelegate?.textView?(self, shouldChangeTextIn: fullOldRange, replacementText: text?.string ?? "") {
                 if !should {
                     return
                 }
+            }
+            if let ed = editorDelegate, !ed.textEditor(self, shouldChangeTextIn: fullOldRange, replacementText: text?.string ?? "") {
+                return
             }
             
             state.selectedWithoutEdit = false
@@ -363,12 +371,18 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             _inputDelegate?.textWillChange(self)
             _innerText = text!
             _invalidateIncrementalLayout()
-            _parseText()
+            _recordCoordinatorMutation(editedRange: nil, preserveUnscaledBaseline: false)
+            if _markedTextRange == nil {
+                _parseText(dirtyRanges: nil)
+            }
+            if adjustsFontForContentSizeCategory {
+                _applyDynamicTypeScalingIfNeeded()
+            }
             _selectedTextRange = TextRange(range: NSRange(location: 0, length: _innerText.length))
             _inputDelegate?.textDidChange(self)
             _inputDelegate?.selectionDidChange(self)
             
-            _setAttributedText(text)
+            _setAttributedText(_innerText)
             if _innerText.length > 0 {
                 _typingAttributesHolder._bs_setAllAttributes(_innerText._bs_attributes(at: _innerText.length - 1))
             }
@@ -381,12 +395,11 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
                 _scrollRangeToVisible(_selectedTextRange)
             }
             
-            _outerDelegate?.textViewDidChange?(self)
-            
-            NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidChangeNotification), object: self)
+            _notifyTextDidChange()
             
             if !state.insideUndoBlock {
-                _resetUndoAndRedoStack()
+                _undoCoordinator.reset(baseline: _innerText, selectedRange: _selectedTextRange.asRange)
+                _lastTypeRange = _selectedTextRange.asRange
             }
         }
     }
@@ -405,8 +418,10 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
                 return
             }
             _setTextParser(newValue)
-            if textParser != nil && text != "" {
-                replace(TextRange(range: NSRange(location: 0, length: text.utf16.count)), withText: text)
+            _legacyParserAdapter = newValue.map { BSLegacyParserAdapter($0) }
+            if _markedTextRange == nil && _activeIncrementalParser != nil && _innerText.length > 0 {
+                _parseText(dirtyRanges: nil)
+                _updateOuterProperties()
             }
             _resetUndoAndRedoStack()
             _commitUpdate()
@@ -593,7 +608,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             }
             _setVerticalForm(newValue)
             _innerContainer.isVerticalForm = newValue
-            _selectionView.verticalForm = newValue
+            _interactionController.fallbackSelectionView.verticalForm = newValue
             
             _updateInnerContainerSize()
             
@@ -739,6 +754,12 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
                     _updateSelectionView()
                 }
             }
+            _interactionController.syncConfiguration(
+                isEditable: isEditable,
+                isSelectable: isSelectable,
+                keyboardAvoidanceMode: keyboardAvoidanceMode
+            )
+            _updateAccessibilityModeIfNeeded()
         }
     }
     
@@ -767,6 +788,12 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             if !isEditable {
                 resignFirstResponder()
             }
+            _interactionController.syncConfiguration(
+                isEditable: isEditable,
+                isSelectable: isSelectable,
+                keyboardAvoidanceMode: keyboardAvoidanceMode
+            )
+            _updateAccessibilityModeIfNeeded()
         }
     }
     
@@ -806,7 +833,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
      */
     @objc public var maximumUndoLevel: Int = kDefaultUndoLevelMax {
         didSet {
-            _undoManager.maximumUndoLevel = max(1, maximumUndoLevel)
+            _undoCoordinator.maximumUndoLevel = max(1, maximumUndoLevel)
         }
     }
     
@@ -869,16 +896,155 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     internal lazy var _innerContainer = TextContainer() ///< nonnull, inner text container
     internal var _innerLayout: TextLayout? ///< inner text layout, the text in this layout is longer than `_innerText` by appending '\n'
     
-    internal struct CleanupState {
-        var selectionView: TextSelectionView?
-        var caretMagnifier: TextMagnifier?
-        var rangedMagnifier: TextMagnifier?
-        var longPressTimer: Timer?
-        var autoScrollTimer: Timer?
-        var selectionDotFixTimer: Timer?
-    }
-    internal let _cleanupState = OSAllocatedUnfairLock(uncheckedState: CleanupState())
+    /// Single source of truth for document versioning, dirty paragraph calculation, and Dynamic Type baselines.
+    public let contentCoordinator = BSTextContentCoordinator(
+        defaultFont: BSTextView._defaultFont,
+        defaultTextColor: .black
+    )
 
+    /// Coalescing delta-based undo/redo coordinator bridged to `UIResponder.undoManager`.
+    internal let _undoCoordinator = BSIncrementalUndoCoordinator(maximumUndoLevel: kDefaultUndoLevelMax)
+
+    /// Coordinates modern UIKit interactions (`UITextInteraction`, `UIEditMenuInteraction`, `UIScribbleInteraction`,
+    /// iOS 17+ `UITextSelectionDisplayInteraction`, and `UIView.keyboardLayoutGuide`).
+    internal let _interactionController = BSTextInteractionController()
+
+    /// Optional paragraph-scoped incremental parser (takes precedence over legacy `textParser`).
+    public var incrementalParser: (any BSTextIncrementalParser)?
+
+    internal var _legacyParserAdapter: BSLegacyParserAdapter?
+
+    /// Swift-native delegate receiving lifecycle and value-type highlight action callbacks.
+    public weak var editorDelegate: (any BSTextEditorDelegate)?
+
+    private var _isSyncingEditorConfiguration = false
+
+    /// Consolidated value-type editor configuration.
+    public var editorConfiguration: BSTextEditorConfiguration = .init() {
+        didSet {
+            guard !_isSyncingEditorConfiguration else { return }
+            _isSyncingEditorConfiguration = true
+            defer { _isSyncingEditorConfiguration = false }
+
+            let maxChanged = oldValue.maximumDynamicTypePointSize != editorConfiguration.maximumDynamicTypePointSize
+            contentCoordinator.maximumDynamicTypePointSize = editorConfiguration.maximumDynamicTypePointSize
+            _undoCoordinator.coalesceInterval = max(0, editorConfiguration.undoCoalesceInterval)
+
+            if adjustsFontForContentSizeCategory != editorConfiguration.adjustsFontForContentSizeCategory {
+                adjustsFontForContentSizeCategory = editorConfiguration.adjustsFontForContentSizeCategory
+            } else if maxChanged && adjustsFontForContentSizeCategory {
+                _applyDynamicTypeScalingIfNeeded()
+                _commitUpdate()
+            }
+
+            _interactionController.syncConfiguration(
+                isEditable: isEditable,
+                isSelectable: isSelectable,
+                keyboardAvoidanceMode: editorConfiguration.keyboardAvoidanceMode
+            )
+            _updateAccessibilityModeIfNeeded()
+        }
+    }
+
+    public var keyboardAvoidanceMode: BSKeyboardAvoidanceMode {
+        get { editorConfiguration.keyboardAvoidanceMode }
+        set {
+            var updated = editorConfiguration
+            updated.keyboardAvoidanceMode = newValue
+            editorConfiguration = updated
+        }
+    }
+
+    public var undoCoalesceInterval: TimeInterval {
+        get { editorConfiguration.undoCoalesceInterval }
+        set {
+            var updated = editorConfiguration
+            updated.undoCoalesceInterval = newValue
+            editorConfiguration = updated
+        }
+    }
+
+    public var accessibilityConfiguration: BSTextAccessibilityConfiguration {
+        get { editorConfiguration.accessibility }
+        set {
+            var updated = editorConfiguration
+            updated.accessibility = newValue
+            editorConfiguration = updated
+        }
+    }
+
+    public var accessibilityMode: BSAccessibilityMode {
+        get { editorConfiguration.accessibility.mode }
+        set {
+            var updated = editorConfiguration
+            updated.accessibility.mode = newValue
+            editorConfiguration = updated
+        }
+    }
+
+    public var enableLinkCustomRotor: Bool {
+        get { editorConfiguration.accessibility.enableLinkCustomRotor }
+        set {
+            var updated = editorConfiguration
+            updated.accessibility.enableLinkCustomRotor = newValue
+            editorConfiguration = updated
+        }
+    }
+
+    public var maximumDynamicTypePointSize: CGFloat? {
+        get { editorConfiguration.maximumDynamicTypePointSize }
+        set {
+            var updated = editorConfiguration
+            updated.maximumDynamicTypePointSize = newValue
+            editorConfiguration = updated
+        }
+    }
+
+    open override var undoManager: UndoManager? {
+        return _undoCoordinator.systemUndoManager
+    }
+
+    open override var keyCommands: [UIKeyCommand]? {
+        var commands: [UIKeyCommand] = []
+        if allowsUndoAndRedo && isEditable {
+            commands.append(UIKeyCommand(title: "Undo", action: #selector(_keyCommandUndo), input: "z", modifierFlags: [.command]))
+            commands.append(UIKeyCommand(title: "Redo", action: #selector(_keyCommandRedo), input: "z", modifierFlags: [.command, .shift]))
+        }
+        if isEditable {
+            commands.append(UIKeyCommand(title: "Bold", action: #selector(_keyCommandToggleBold), input: "b", modifierFlags: [.command]))
+            commands.append(UIKeyCommand(title: "Italic", action: #selector(_keyCommandToggleItalic), input: "i", modifierFlags: [.command]))
+            commands.append(UIKeyCommand(title: "Underline", action: #selector(_keyCommandToggleUnderline), input: "u", modifierFlags: [.command]))
+        }
+        return commands
+    }
+
+    @objc internal func _keyCommandUndo() {
+        _undo()
+    }
+
+    @objc internal func _keyCommandRedo() {
+        _redo()
+    }
+
+    @objc internal func _keyCommandToggleBold() {
+        bs.toggleFontTrait(.traitBold)
+    }
+
+    @objc internal func _keyCommandToggleItalic() {
+        bs.toggleFontTrait(.traitItalic)
+    }
+
+    @objc internal func _keyCommandToggleUnderline() {
+        bs.toggleUnderline()
+    }
+
+    private let _longPressTaskLock = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    internal var _longPressTask: Task<Void, Never>? {
+        get { _longPressTaskLock.withLock { $0 } }
+        set { _longPressTaskLock.withLock { $0 = newValue } }
+    }
+
+    internal var _cachedAccessibilityElements: [BSTextVirtualAccessibilityElement]?
     internal var _cachedDocumentAttachments: [BSAttachmentID: BSAttachmentSpec] = [:]
     internal var _mountedProviderViews: [BSAttachmentID: UIView] = [:]
 
@@ -1000,22 +1166,9 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     }
 
     internal lazy var _containerView = TextContainerView() ///< nonnull
-    internal var _selectionView: TextSelectionView! {
-        get { _cleanupState.withLockUnchecked { $0.selectionView } }
-        set { _cleanupState.withLockUnchecked { $0.selectionView = newValue } }
-    }
-    internal var _magnifierCaret: TextMagnifier! {
-        get { _cleanupState.withLockUnchecked { $0.caretMagnifier } }
-        set { _cleanupState.withLockUnchecked { $0.caretMagnifier = newValue } }
-    }
-    internal var _magnifierRanged: TextMagnifier! {
-        get { _cleanupState.withLockUnchecked { $0.rangedMagnifier } }
-        set { _cleanupState.withLockUnchecked { $0.rangedMagnifier = newValue } }
-    }
     
     internal lazy var _typingAttributesHolder = NSMutableAttributedString(string: " ") ///< nonnull, typing attributes
     internal var _dataDetector: NSDataDetector?
-    internal var _magnifierRangedOffset: CGFloat = 0
     
     internal lazy var _highlightRange = NSRange(location: 0, length: 0) ///< current highlight range
     internal var _highlight: TextHighlight? ///< highlight attribute in `_highlightRange`
@@ -1026,31 +1179,12 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     internal var _originalContentInset = UIEdgeInsets.zero ///< the original contentInset before modified
     internal var _originalScrollIndicatorInsets = UIEdgeInsets.zero ///< the original scrollIndicatorInsets before modified
     
-    internal var _longPressTimer: Timer? {
-        get { _cleanupState.withLockUnchecked { $0.longPressTimer } }
-        set { _cleanupState.withLockUnchecked { $0.longPressTimer = newValue } }
-    }
-    internal var _autoScrollTimer: Timer? {
-        get { _cleanupState.withLockUnchecked { $0.autoScrollTimer } }
-        set { _cleanupState.withLockUnchecked { $0.autoScrollTimer = newValue } }
-    }
-    internal var _autoScrollOffset: CGFloat = 0 ///< current auto scroll offset which shoud add to scroll view
-    internal var _autoScrollAcceleration: Int = 0 ///< an acceleration coefficient for auto scroll
-    internal var _selectionDotFixTimer: Timer? {
-        get { _cleanupState.withLockUnchecked { $0.selectionDotFixTimer } }
-        set { _cleanupState.withLockUnchecked { $0.selectionDotFixTimer = newValue } }
-    }
-    internal var _previousOriginInWindow = CGPoint.zero
-    
     internal var _touchBeganPoint = CGPoint.zero
     internal var _trackingPoint = CGPoint.zero
     internal var _touchBeganTime: TimeInterval = 0
     internal var _trackingTime: TimeInterval = 0
     public var markedTextStyle: [NSAttributedString.Key : Any]?
-    /// Stored as `AnyObject?` for iOS 13 deployment compatibility; holds `UIEditMenuInteraction` on iOS 16+.
-    internal var _editMenuInteractionStorage: AnyObject?
     internal weak var _inputDelegate: UITextInputDelegate?
-    internal let _undoManager = BSTextUndoStack(maximumUndoLevel: kDefaultUndoLevelMax)
     /// The immutable paragraph-based layout snapshot for the current layout, if available.
     public var layoutSnapshot: BSLayoutSnapshot? {
         return _innerLayout?.snapshot
@@ -1125,8 +1259,6 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         ///< ignore begin tracking touch temporary
         var ignoreTouchBegan = false
         
-        var showingMagnifierCaret = false
-        var showingMagnifierRanged = false
         var showingMenu = false
         var showingHighlight = false
         
@@ -1134,17 +1266,12 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         var typingAttributesOnce = false
         ///< select all once when become first responder
         var clearsOnInsertionOnce = false
-        ///< auto scroll did tick scroll at this timer period
-        var autoScrollTicked = false
-        ///< the selection grabber dot has displayed at least once
-        var firstShowDot = false
         ///< the layout or selection view is 'dirty' and need update
         var needUpdate = false
         ///< the placeholder need update it's contents
         var placeholderNeedUpdate = false
         
         var insideUndoBlock = false
-        var firstResponderBeforeUndoAlert = false
     }
     
     
@@ -1250,18 +1377,22 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         didChangeValue(forKey: "textParser")
     }
     
-    internal var _unscaledTextForDynamicType: NSAttributedString?
-    
     /// When true, `BSTextView` scales fonts dynamically when the user's preferred content size category changes.
     /// Defaults to `false` to preserve existing layouts.
     @objc open var adjustsFontForContentSizeCategory: Bool = false {
         didSet {
+            contentCoordinator.adjustsFontForContentSizeCategory = adjustsFontForContentSizeCategory
+            if !_isSyncingEditorConfiguration && editorConfiguration.adjustsFontForContentSizeCategory != adjustsFontForContentSizeCategory {
+                _isSyncingEditorConfiguration = true
+                editorConfiguration.adjustsFontForContentSizeCategory = adjustsFontForContentSizeCategory
+                _isSyncingEditorConfiguration = false
+            }
             guard adjustsFontForContentSizeCategory != oldValue else { return }
             if adjustsFontForContentSizeCategory {
                 _applyDynamicTypeScalingIfNeeded()
-            } else if let original = _unscaledTextForDynamicType {
+            } else if let original = contentCoordinator.unscaledBaselineText {
                 _innerText = (original.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: original)
-                _unscaledTextForDynamicType = nil
+                _invalidateIncrementalLayout()
                 _updateOuterProperties()
             }
             _commitUpdate()
@@ -1271,30 +1402,18 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     internal func _applyDynamicTypeScalingIfNeeded() {
         guard adjustsFontForContentSizeCategory else { return }
         guard _markedTextRange == nil else { return }
-        if _unscaledTextForDynamicType == nil, _innerText.length > 0 {
-            _unscaledTextForDynamicType = _innerText.copy() as? NSAttributedString
+        if contentCoordinator.unscaledBaselineText == nil, _innerText.length > 0 {
+            contentCoordinator.recordMutation(attributedText: _innerText, editedRange: nil, preserveUnscaledBaseline: false)
         }
-        guard let source = _unscaledTextForDynamicType, source.length > 0 else { return }
-        let scaled = NSMutableAttributedString(attributedString: source)
-        let fullRange = NSRange(location: 0, length: scaled.length)
-        scaled.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
-            guard let font = value as? UIFont else { return }
-            let scaledFont: UIFont
-            if let textStyle = font.fontDescriptor.object(forKey: .textStyle) as? UIFont.TextStyle {
-                let preferred = UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traitCollection)
-                let symbolicTraits = font.fontDescriptor.symbolicTraits
-                if !symbolicTraits.isEmpty, let styledDescriptor = preferred.fontDescriptor.withSymbolicTraits(symbolicTraits) {
-                    scaledFont = UIFont(descriptor: styledDescriptor, size: preferred.pointSize)
-                } else {
-                    scaledFont = preferred
-                }
-            } else {
-                let baseFont = UIFont(descriptor: font.fontDescriptor, size: font.pointSize)
-                scaledFont = UIFontMetrics.default.scaledFont(for: baseFont, compatibleWith: traitCollection)
-            }
-            scaled.addAttribute(.font, value: scaledFont, range: range)
-        }
-        _innerText = scaled
+        guard let source = contentCoordinator.unscaledBaselineText, source.length > 0 else { return }
+        let scaled = BSDynamicTypeScaler.scaledAttributedString(
+            source,
+            traitCollection: traitCollection,
+            defaultFont: _font ?? BSTextView._defaultFont,
+            maximumPointSize: maximumDynamicTypePointSize
+        )
+        _innerText = (scaled.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: scaled)
+        _invalidateIncrementalLayout()
         _updateOuterProperties()
     }
     
@@ -1355,7 +1474,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         _selectedRange = selectedRange
         didChangeValue(forKey: "selectedRange")
         
-        _outerDelegate?.textViewDidChangeSelection?(self)
+        _notifySelectionDidChange()
     }
     
     internal func _setTypingAttributes(_ typingAttributes: [NSAttributedString.Key : Any]?) {
@@ -1401,19 +1520,17 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         _containerView = TextContainerView()
         _containerView.hostView = self
         
-        _selectionView = TextSelectionView()
-        _selectionView.isUserInteractionEnabled = false
-        _selectionView.hostView = self
-        _selectionView.color = BSTextView._defaultTintColor
-        
-        _magnifierCaret = TextMagnifier.magnifier(with: TextMagnifierType.caret)!
-        _magnifierCaret.hostView = _containerView
-        _magnifierRanged = TextMagnifier.magnifier(with: TextMagnifierType.ranged)!
-        _magnifierRanged.hostView = _containerView
-        
         addSubview(_placeHolderView)
         addSubview(_containerView)
-        addSubview(_selectionView)
+        
+        _undoCoordinator.onSystemUndo = { [weak self] in
+            self?._undo()
+        }
+        _undoCoordinator.onSystemRedo = { [weak self] in
+            self?._redo()
+        }
+        _undoCoordinator.reset(baseline: _innerText, selectedRange: _selectedTextRange.asRange)
+        _interactionController.install(on: self)
         
         self.debugOption = TextDebugOption.shared
         TextDebugOption.add(self)
@@ -1423,7 +1540,6 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         _update()
         
         NotificationCenter.default.addObserver(self, selector: #selector(self._pasteboardChanged), name: UIPasteboard.changedNotification, object: nil)
-        TextKeyboardManager.default.add(observer: self)
         
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (textView: BSTextView, _) in
@@ -1441,7 +1557,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             }
         }
         
-        isAccessibilityElement = true
+        _updateAccessibilityModeIfNeeded()
     }
     
     // MARK: - Public
@@ -1456,44 +1572,9 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     deinit {
         NotificationCenter.default.removeObserver(self, name: UIPasteboard.changedNotification, object: nil)
         TextDebugOption.remove(self)
-
-        let captured = _cleanupState.withLockUnchecked { state -> CleanupState in
-            defer { state = CleanupState() }
-            return state
-        }
-        captured.longPressTimer?.invalidate()
-        captured.autoScrollTimer?.invalidate()
-        captured.selectionDotFixTimer?.invalidate()
-
-        let effectViewsLock = OSAllocatedUnfairLock(uncheckedState: (captured.selectionView, captured.caretMagnifier, captured.rangedMagnifier))
-        if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                let (selectionView, caretMag, rangedMag) = effectViewsLock.withLockUnchecked { $0 }
-                if let selectionView = selectionView {
-                    TextEffectWindow.shared?.hide(selectionDot: selectionView)
-                }
-                if let caretMag = caretMag {
-                    TextEffectWindow.shared?.hide(caretMag)
-                }
-                if let rangedMag = rangedMag {
-                    TextEffectWindow.shared?.hide(rangedMag)
-                }
-            }
-        } else {
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    let (selectionView, caretMag, rangedMag) = effectViewsLock.withLockUnchecked { $0 }
-                    if let selectionView = selectionView {
-                        TextEffectWindow.shared?.hide(selectionDot: selectionView)
-                    }
-                    if let caretMag = caretMag {
-                        TextEffectWindow.shared?.hide(caretMag)
-                    }
-                    if let rangedMag = rangedMag {
-                        TextEffectWindow.shared?.hide(rangedMag)
-                    }
-                }
-            }
+        _longPressTaskLock.withLock { task in
+            task?.cancel()
+            task = nil
         }
     }
     
@@ -1527,10 +1608,6 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         }
     }
     
-    internal var _effectWindow: TextEffectWindow? {
-        TextEffectWindow.window(for: window?.windowScene) ?? TextEffectWindow.shared
-    }
-
     open override func layoutSubviews() {
         super.layoutSubviews()
         _updateVisibleViewportForTiling()
@@ -1541,6 +1618,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         if window != nil {
             _containerView.layer.contentsScale = TextUtilities.resolvedDisplayScale(for: self)
         }
+        _interactionController.didMoveToWindow()
     }
 
     open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -1561,6 +1639,124 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         }
     }
     
+    internal func _hasInteractiveHighlights() -> Bool {
+        let sourceText = _delectedText ?? _innerText
+        guard sourceText.length > 0 else { return false }
+        var found = false
+        let fullRange = NSRange(location: 0, length: sourceText.length)
+        sourceText.enumerateAttributes(in: fullRange, options: []) { attrs, _, stop in
+            if attrs[.bsHighlightSpec] != nil || attrs[.bsHighlight] != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    internal func _hasAccessibleAttachments() -> Bool {
+        let sourceText = _delectedText ?? _innerText
+        guard sourceText.length > 0 else { return false }
+        var found = false
+        let fullRange = NSRange(location: 0, length: sourceText.length)
+        sourceText.enumerateAttributes(in: fullRange, options: []) { attrs, _, stop in
+            if attrs[.bsAttachmentSpec] != nil || attrs[.bsAttachment] != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    internal func _usesSegmentedAccessibilityTree() -> Bool {
+        return BSAccessibilityContainer.shouldUseSegmentedTree(
+            mode: accessibilityMode,
+            isEditableInput: isEditable,
+            hasInteractiveHighlights: _hasInteractiveHighlights(),
+            hasAccessibleAttachments: _hasAccessibleAttachments()
+        )
+    }
+
+    internal func _updateAccessibilityModeIfNeeded() {
+        _cachedAccessibilityElements = nil
+        isAccessibilityElement = !_usesSegmentedAccessibilityTree()
+    }
+
+    internal func _resolveAccessibilityElements() -> [BSTextVirtualAccessibilityElement] {
+        if let cached = _cachedAccessibilityElements {
+            return cached
+        }
+        let sourceText = _delectedText ?? _innerText
+        let elements = BSAccessibilityContainer.buildElements(
+            container: self,
+            sourceText: sourceText,
+            snapshot: _innerLayout?.snapshot,
+            layoutDirection: effectiveUserInterfaceLayoutDirection,
+            convertRectFromLayout: { [weak self] rect in
+                guard let self = self else { return rect }
+                return self._convertRect(fromLayout: rect)
+            },
+            activateHighlight: { [weak self] range, rect in
+                guard let self = self else { return false }
+                let handledBySpec = self._dispatchHighlightAction(trigger: .tap, at: range, rect: rect)
+                let currentText = self._delectedText ?? self._innerText
+                if range.location != NSNotFound,
+                   range.location >= 0,
+                   range.location < currentText.length,
+                   let highlight = currentText.attribute(.bsHighlight, at: range.location, effectiveRange: nil) as? TextHighlight {
+                    if let tapAction = highlight.tapAction {
+                        tapAction(self, self._innerText, range, rect)
+                        return true
+                    } else if !handledBySpec {
+                        self._outerDelegate?.textView?(self, didTap: highlight, in: range, rect: rect)
+                        return true
+                    }
+                }
+                return handledBySpec
+            }
+        )
+        _cachedAccessibilityElements = elements
+        return elements
+    }
+
+    open override var accessibilityElements: [Any]? {
+        get {
+            guard _usesSegmentedAccessibilityTree() else {
+                return super.accessibilityElements
+            }
+            return _resolveAccessibilityElements()
+        }
+        set {
+            super.accessibilityElements = newValue
+        }
+    }
+
+    open override var accessibilityCustomRotors: [UIAccessibilityCustomRotor]? {
+        get {
+            guard _usesSegmentedAccessibilityTree() else {
+                return super.accessibilityCustomRotors
+            }
+            let elements = _resolveAccessibilityElements()
+            let built = BSAccessibilityContainer.buildCustomRotors(
+                elements: elements,
+                enableLinkRotor: editorConfiguration.accessibility.enableLinkCustomRotor,
+                attachmentRotorTitle: editorConfiguration.accessibility.attachmentRotorTitle
+            ) { [weak self] target in
+                guard let self = self else { return }
+                let converted = self._convertRect(fromLayout: target.layoutRect)
+                let targetRect = self.convert(converted, from: self._containerView)
+                if !targetRect.isNull && !targetRect.isEmpty {
+                    self.scrollRectToVisible(targetRect, animated: true)
+                }
+            }
+            var combined = super.accessibilityCustomRotors ?? []
+            combined.append(contentsOf: built)
+            return combined.isEmpty ? nil : combined
+        }
+        set {
+            super.accessibilityCustomRotors = newValue
+        }
+    }
+
     open override var accessibilityValue: String? {
         get { return _text }
         set { super.accessibilityValue = newValue }
@@ -1673,7 +1869,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
                 linkAttrs[NSAttributedString.Key(kCTForegroundColorAttributeName as String)] = color?.cgColor
             }
             highlightTextAttributes = attrs
-            _selectionView.color = color != nil ? color : BSTextView._defaultTintColor
+            _interactionController.fallbackSelectionView.color = color != nil ? color! : BSTextView._defaultTintColor
             linkTextAttributes = linkAttrs
             _commitUpdate()
         }
@@ -1717,9 +1913,11 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     // MARK: - Override UIResponder
     
     open override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        
         _updateIfNeeded()
-        let touch = touches.first!
+        guard let touch = touches.first else {
+            super.touchesBegan(touches, with: event)
+            return
+        }
         let point = touch.location(in: _containerView)
         
         _trackingTime = touch.timestamp
@@ -1731,53 +1929,31 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         state.trackingGrabber = .none
         state.trackingCaret = false
         state.trackingPreSelect = false
-        state.trackingTouch = true
-        state.swallowTouch = true
         state.touchMoved = .none
+        state.trackingTouch = false
+        state.swallowTouch = false
         
-        if !isFirstResponder && !state.selectedWithoutEdit && isHighlightable {
+        if !isFirstResponder && !state.selectedWithoutEdit && isHighlightable && !state.ignoreTouchBegan {
             _highlight = _getHighlight(at: point, range: &_highlightRange)
             _highlightLayout = nil
-        }
-        
-        if (!isSelectable && _highlight == nil) || state.ignoreTouchBegan {
-            state.swallowTouch = false
-            state.trackingTouch = false
-        }
-        
-        if state.trackingTouch {
-            _startLongPressTimer()
             if _highlight != nil {
+                state.trackingTouch = true
+                state.swallowTouch = true
+                _startLongPressTimer()
                 _showHighlight(animated: false)
-            } else {
-                if _selectionView.isGrabberContains(point) {
-                    // track grabber
-                    panGestureRecognizer.isEnabled = false // disable scroll view
-                    _hideMenu()
-                    state.trackingGrabber = _selectionView.isStartGrabberContains(point) ? .start : .end
-                    _magnifierRangedOffset = _getMagnifierRangedOffset()
-                } else {
-                    if _selectedTextRange.asRange.length == 0 && isFirstResponder {
-                        if _selectionView.isCaretContains(point) {
-                            // track caret
-                            state.trackingCaret = true
-                            panGestureRecognizer.isEnabled = false // disable scroll view
-                        }
-                    }
-                }
+                return
             }
-            _updateSelectionView()
         }
         
-        if !state.swallowTouch {
-            super.touchesBegan(touches, with: event)
-        }
+        super.touchesBegan(touches, with: event)
     }
     
     open override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        
+        guard state.trackingTouch, let touch = touches.first else {
+            super.touchesMoved(touches, with: event)
+            return
+        }
         _updateIfNeeded()
-        let touch = touches.first!
         let point = touch.location(in: _containerView)
         
         _trackingTime = touch.timestamp
@@ -1789,70 +1965,13 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
                 _endLongPressTimer()
             }
         }
-        state.clearsOnInsertionOnce = false
         
-        if state.trackingTouch {
-            var showMagnifierCaret = false
-            var showMagnifierRanged = false
-            
-            if _highlight != nil {
-                
-                let highlight = _getHighlight(at: _trackingPoint, range: nil)
-                if highlight == _highlight {
-                    _showHighlight(animated: true)
-                } else {
-                    _hideHighlight(animated: true)
-                }
+        if let currentHighlight = _highlight {
+            let hitHighlight = _getHighlight(at: _trackingPoint, range: nil)
+            if hitHighlight == currentHighlight {
+                _showHighlight(animated: true)
             } else {
-                _trackingRange = _selectedTextRange
-                if state.trackingGrabber != .none {
-                    panGestureRecognizer.isEnabled = false
-                    _hideMenu()
-                    _updateTextRangeByTrackingGrabber()
-                    showMagnifierRanged = true
-                } else if state.trackingPreSelect {
-                    _updateTextRangeByTrackingPreSelect()
-                    showMagnifierCaret = true
-                } else if state.trackingCaret || (_markedTextRange != nil) || isFirstResponder {
-                    if state.trackingCaret || state.touchMoved != .none {
-                        state.trackingCaret = true
-                        _hideMenu()
-                        if isVerticalForm {
-                            if state.touchMoved == .top || state.touchMoved == .bottom {
-                                panGestureRecognizer.isEnabled = false
-                            }
-                        } else {
-                            if state.touchMoved == .left || state.touchMoved == .right {
-                                panGestureRecognizer.isEnabled = false
-                            }
-                        }
-                        _updateTextRangeByTrackingCaret()
-                        if _markedTextRange != nil {
-                            showMagnifierRanged = true
-                        } else {
-                            showMagnifierCaret = true
-                        }
-                    }
-                }
-            }
-            _updateSelectionView()
-            if showMagnifierCaret {
-                _showMagnifierCaret()
-            }
-            if showMagnifierRanged {
-                _showMagnifierRanged()
-            }
-        }
-        
-        let autoScrollOffset: CGFloat = _getAutoscrollOffset()
-        if autoScrollOffset != _autoScrollOffset {
-            if abs(Float(autoScrollOffset)) < abs(Float(_autoScrollOffset)) {
-//                _autoScrollAcceleration *= 0.5
-                _autoScrollAcceleration /= 2
-            }
-            _autoScrollOffset = autoScrollOffset
-            if _autoScrollOffset != 0 && state.touchMoved != .none {
-                _startAutoScrollTimer()
+                _hideHighlight(animated: true)
             }
         }
         
@@ -1862,10 +1981,11 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     }
     
     open override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        
+        guard state.trackingTouch, let touch = touches.first else {
+            super.touchesEnded(touches, with: event)
+            return
+        }
         _updateIfNeeded()
-        
-        let touch = touches.first!
         let point = touch.location(in: _containerView)
         
         _trackingTime = touch.timestamp
@@ -1874,124 +1994,35 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         if state.touchMoved == .none {
             state.touchMoved = _getMoveDirection()
         }
-        if state.trackingTouch {
-            _hideMagnifier()
-            
-            if _highlight != nil {
-                if state.showingHighlight {
-                    var rect: CGRect = _innerLayout!.rect(for: TextRange(range: _highlightRange))
-                    rect = _convertRect(fromLayout: rect)
-                    let handledBySpec = _dispatchHighlightAction(trigger: .tap, at: _highlightRange, rect: rect)
-                    if let tapAction = _highlight!.tapAction {
-                        tapAction(self, _innerText, _highlightRange, rect)
-                    } else if !handledBySpec {
-                        var shouldTap = true
-                        if let t = _outerDelegate?.textView?(self, shouldTap: _highlight!, in: _highlightRange) {
-                            shouldTap = t
-                        }
-                        if shouldTap {
-                            _outerDelegate?.textView?(self, didTap: _highlight!, in: _highlightRange, rect: rect)
-                        }
-                    }
-                    _removeHighlight(animated: true)
-                }
-            } else {
-                if state.trackingCaret {
-                    if state.touchMoved != .none {
-                        _updateTextRangeByTrackingCaret()
-                        _showMenu()
-                    } else {
-                        if state.showingMenu {
-                            _hideMenu()
-                        } else {
-                            _showMenu()
-                        }
-                    }
-                } else if state.trackingGrabber != .none {
-                    _updateTextRangeByTrackingGrabber()
-                    _showMenu()
-                } else if state.trackingPreSelect {
-                    _updateTextRangeByTrackingPreSelect()
-                    if _trackingRange!.asRange.length > 0 {
-                        state.selectedWithoutEdit = true
-                        _showMenu()
-                    } else {
-                        perform(#selector(self.becomeFirstResponder), with: nil, afterDelay: 0)
-                    }
-                } else if state.deleteConfirm || (markedTextRange != nil) {
-                    _updateTextRangeByTrackingCaret()
-                    _hideMenu()
-                } else {
-                    if state.touchMoved == .none {
-                        if state.selectedWithoutEdit {
-                            state.selectedWithoutEdit = false
-                            _hideMenu()
-                        } else {
-                            if isFirstResponder {
-                                let oldRange = _trackingRange
-                                _updateTextRangeByTrackingCaret()
-                                if oldRange == _trackingRange {
-                                    if state.showingMenu {
-                                        _hideMenu()
-                                    } else {
-                                        _showMenu()
-                                    }
-                                } else {
-                                    _hideMenu()
-                                }
-                            } else {
-                                _hideMenu()
-                                if state.clearsOnInsertionOnce {
-                                    state.clearsOnInsertionOnce = false
-                                    _selectedTextRange = TextRange(range: NSRange(location: 0, length: _innerText.length))
-                                    _setSelectedRange(_selectedTextRange.asRange)
-                                } else {
-                                    _updateTextRangeByTrackingCaret()
-                                }
-                                perform(#selector(self.becomeFirstResponder), with: nil, afterDelay: 0)
-                            }
-                        }
-                    }
+        
+        if let highlight = _highlight, state.showingHighlight, let layout = _innerLayout {
+            var rect = layout.rect(for: TextRange(range: _highlightRange))
+            rect = _convertRect(fromLayout: rect)
+            let handledBySpec = _dispatchHighlightAction(trigger: .tap, at: _highlightRange, rect: rect)
+            if let tapAction = highlight.tapAction {
+                tapAction(self, _innerText, _highlightRange, rect)
+            } else if !handledBySpec {
+                let shouldTap = _outerDelegate?.textView?(self, shouldTap: highlight, in: _highlightRange) ?? true
+                if shouldTap {
+                    _outerDelegate?.textView?(self, didTap: highlight, in: _highlightRange, rect: rect)
                 }
             }
-            if _trackingRange != nil && (!(_trackingRange == _selectedTextRange) || state.trackingPreSelect) {
-                if !(_trackingRange == _selectedTextRange) {
-                    _inputDelegate?.selectionWillChange(self)
-                    _selectedTextRange = _trackingRange!
-                    _inputDelegate?.selectionDidChange(self)
-                    _updateAttributesHolder()
-                    _updateOuterProperties()
-                }
-                if state.trackingGrabber == .none && !state.trackingPreSelect {
-                    _scrollRangeToVisible(_selectedTextRange)
-                }
-            }
-            
-            _endTouchTracking()
+            _removeHighlight(animated: true)
         }
-        if !state.swallowTouch {
+        
+        let shouldForward = !state.swallowTouch
+        _endTouchTracking()
+        if shouldForward {
             super.touchesEnded(touches, with: event)
         }
     }
     
     open override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        
+        let shouldForward = !state.swallowTouch
         _endTouchTracking()
         _hideMenu()
-        
-        if !state.swallowTouch {
+        if shouldForward {
             super.touchesCancelled(touches, with: event)
-        }
-    }
-    
-    open override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
-        
-        if motion == .motionShake && allowsUndoAndRedo {
-            if !TextUtilities.isAppExtension {
-                _showUndoRedoAlert()
-            }
-        } else {
-            super.motionEnded(motion, with: event)
         }
     }
     
@@ -2009,6 +2040,9 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             if !should {
                 return false
             }
+        }
+        if let ed = editorDelegate, !ed.textEditorShouldBeginEditing(self) {
+            return false
         }
         return true
     }
@@ -2034,6 +2068,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             perform(#selector(self._scrollSelectedRangeToVisible), with: nil, afterDelay: 0)
             
             _outerDelegate?.textViewDidBeginEditing?(self)
+            editorDelegate?.textEditorDidBeginEditing(self)
                 
             NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidBeginEditingNotification), object: self)
         }
@@ -2047,6 +2082,9 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         if let should = _outerDelegate?.textViewShouldEndEditing?(self) {
             return should
         }
+        if let ed = editorDelegate, !ed.textEditorShouldEndEditing(self) {
+            return false
+        }
         return true
     }
     
@@ -2058,9 +2096,14 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         }
         let resign: Bool = super.resignFirstResponder()
         if resign {
-            if (markedTextRange != nil) {
-                markedTextRange = nil
-                _parseText()
+            if _markedTextRange != nil {
+                let markedRange = _markedTextRange?.asRange
+                _markedTextRange = nil
+                contentCoordinator.updateMarkedTextRange(nil)
+                _parseText(dirtyRanges: markedRange.map { [$0] })
+                if allowsUndoAndRedo {
+                    _undoCoordinator.commitMarkedComposition(currentText: _innerText, selectedRange: _selectedTextRange.asRange)
+                }
                 _setText(_innerText._bs_plainText(for: NSRange(location: 0, length: _innerText.length)))
             }
             state.selectedWithoutEdit = false
@@ -2074,6 +2117,7 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             _restoreInsets(animated: true)
             
             _outerDelegate?.textViewDidEndEditing?(self)
+            editorDelegate?.textEditorDidEndEditing(self)
             
             NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidEndEditingNotification), object: self)
         }
@@ -2110,6 +2154,17 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
          decreaseSize:
          */
         
+        if action == #selector(_keyCommandUndo) {
+            return allowsUndoAndRedo && isEditable && _canUndo()
+        }
+        if action == #selector(_keyCommandRedo) {
+            return allowsUndoAndRedo && isEditable && _canRedo()
+        }
+        if action == #selector(_keyCommandToggleBold)
+            || action == #selector(_keyCommandToggleItalic)
+            || action == #selector(_keyCommandToggleUnderline) {
+            return isEditable && _selectedTextRange.asRange.length > 0
+        }
         if _selectedTextRange.asRange.length == 0 {
             if action == #selector(self.select(_:)) || action == #selector(self.selectAll(_:)) {
                 return _innerText.length > 0
@@ -2154,9 +2209,8 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         }
         
         _copySelectedTextToPasteboard()
-        _saveToUndoStack()
-        _resetRedoStack()
-        replace(_selectedTextRange, withText: "")
+        _undoCoordinator.sealCurrentGroup()
+        _replaceRangeWithUndo(_selectedTextRange, withText: "", kind: .delete)
     }
     
     override open func copy(_ sender: Any?) {
@@ -2173,9 +2227,20 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         var atr: NSAttributedString? = nil
         
         if allowsPasteAttributedString {
-            atr = p.bs_AttributedString
-            if atr?.length ?? 0 == 0 {
-                atr = nil
+            if let doc = p.bs_Document {
+                for (id, spec) in doc.attachments {
+                    _cachedDocumentAttachments[id] = spec
+                }
+                let converted = doc.toNSAttributedString(traitCollection: traitCollection)
+                if converted.length > 0 {
+                    atr = converted
+                }
+            }
+            if atr == nil {
+                atr = p.bs_AttributedString
+                if atr?.length ?? 0 == 0 {
+                    atr = nil
+                }
             }
         }
         if atr == nil && allowsPasteImage {
@@ -2229,9 +2294,8 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         } else {
             let string = p.string
             if let s = string, s != "" {
-                _saveToUndoStack()
-                _resetRedoStack()
-                replace(_selectedTextRange, withText: s)
+                _undoCoordinator.sealCurrentGroup()
+                _replaceRangeWithUndo(_selectedTextRange, withText: s, kind: .paste)
             }
         }
     }

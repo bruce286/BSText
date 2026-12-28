@@ -34,6 +34,10 @@ jobs:
             echo "error: Unauthorized @unchecked Sendable found in Sources/" >&2
             exit 1
           fi
+          if git grep -nE "UIRemoteKeyboardWindow|UIInputSetContainerView|UIInputSetHostView|window\.layer\.render|UIMenuController" Sources/; then
+            echo "error: Forbidden legacy window/keyboard/menu API found in Sources/" >&2
+            exit 1
+          fi
 
       - name: Pick iOS Simulator
         id: sim

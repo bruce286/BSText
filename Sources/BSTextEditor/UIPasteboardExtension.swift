@@ -1,9 +1,8 @@
 //
 //  UIPasteboardExtension.swift
-//  BSText
+//  BSTextEditor
 //
-//  Created by BlueSky on 2018/11/8.
-//  Copyright © 2019 GeekBruce. All rights reserved.
+//  Extends UIPasteboard with image and versioned `BSTextDocument` / legacy attributed string support.
 //
 
 import UIKit
@@ -14,42 +13,22 @@ import UniformTypeIdentifiers
 #endif
 
 private enum PasteboardUTType {
-    static var png: String {
-        if #available(iOS 14.0, *) { return UTType.png.identifier }
-        return "public.png"
-    }
-    static var jpeg: String {
-        if #available(iOS 14.0, *) { return UTType.jpeg.identifier }
-        return "public.jpeg"
-    }
-    static var gif: String {
-        if #available(iOS 14.0, *) { return UTType.gif.identifier }
-        return "com.compuserve.gif"
-    }
-    static var webP: String {
-        if #available(iOS 14.0, *) { return UTType.webP.identifier }
-        return "public.webp"
-    }
-    static var image: String {
-        if #available(iOS 14.0, *) { return UTType.image.identifier }
-        return "public.image"
-    }
-    static var plainText: String {
-        if #available(iOS 14.0, *) { return UTType.utf8PlainText.identifier }
-        return "public.utf8-plain-text"
-    }
+    static var png: String { UTType.png.identifier }
+    static var jpeg: String { UTType.jpeg.identifier }
+    static var gif: String { UTType.gif.identifier }
+    static var webP: String { UTType.webP.identifier }
+    static var image: String { UTType.image.identifier }
+    static var plainText: String { UTType.utf8PlainText.identifier }
 }
 
-/**
- Extend UIPasteboard to support image and attributed string.
- */
 extension UIPasteboard {
-    
+
+    @objc public static let UTTypeBSTextDocument = "com.BlueSky.BSTextDocument"
     @objc public static let UTTypeAttributedString = "com.BlueSky.PasteboardAttributedString"
     @objc public static let UTTypeWEBP = "public.webp"
     private static let legacyWEBPIdentifier = "com.google.webp"
-    
-    /*/< PNG file data */
+
+    /// PNG file data.
     @objc public var bs_PNGData: Data? {
         set {
             if let aData = newValue {
@@ -60,8 +39,8 @@ extension UIPasteboard {
             return data(forPasteboardType: PasteboardUTType.png)
         }
     }
-    
-    /*/< JPEG file data */
+
+    /// JPEG file data.
     @objc public var bs_JPEGData: Data? {
         set {
             if let aData = newValue {
@@ -72,8 +51,8 @@ extension UIPasteboard {
             return data(forPasteboardType: PasteboardUTType.jpeg)
         }
     }
-    
-    /*/< GIF file data */
+
+    /// GIF file data.
     @objc public var bs_GIFData: Data? {
         set {
             if let aData = newValue {
@@ -84,8 +63,8 @@ extension UIPasteboard {
             return data(forPasteboardType: PasteboardUTType.gif)
         }
     }
-    
-    /*/< WebP file data */
+
+    /// WebP file data.
     @objc public var bs_WEBPData: Data? {
         set {
             if let aData = newValue {
@@ -96,8 +75,8 @@ extension UIPasteboard {
             return data(forPasteboardType: PasteboardUTType.webP) ?? data(forPasteboardType: UIPasteboard.legacyWEBPIdentifier)
         }
     }
-    
-    /*/< image file data */
+
+    /// Image file data.
     @objc public var bs_ImageData: Data? {
         set {
             if let aData = newValue {
@@ -108,12 +87,37 @@ extension UIPasteboard {
             return data(forPasteboardType: PasteboardUTType.image)
         }
     }
-    
-    /// Attributed string,
-    /// Set this attributed will also set the string property which is copy from the attributed string.
-    /// If the attributed string contains one or more image, it will also set the `images` property.
+
+    /// Versioned JSON `BSTextDocument` payload stored under `UTTypeBSTextDocument`.
+    public var bs_Document: BSTextDocument? {
+        set {
+            guard let doc = newValue else {
+                string = nil
+                return
+            }
+            var primaryItem: [String: Any] = [PasteboardUTType.plainText: doc.plainText]
+            if let jsonData = try? doc.encodeToJSONData() {
+                primaryItem[UIPasteboard.UTTypeBSTextDocument] = jsonData
+            }
+            if let legacyData = doc.toNSAttributedString()._bs_archiveToData() {
+                primaryItem[UIPasteboard.UTTypeAttributedString] = legacyData
+            }
+            self.items = [primaryItem]
+        }
+        get {
+            for item in items {
+                if let jsonData = item[UIPasteboard.UTTypeBSTextDocument] as? Data,
+                   let doc = try? BSTextDocument.decode(from: jsonData, rangePolicy: .dropInvalid) {
+                    return doc
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Attributed string serialized as both `UTTypeBSTextDocument` (JSON) and legacy `UTTypeAttributedString`.
+    /// On read, prefers `UTTypeBSTextDocument` and falls back to `UTTypeAttributedString`.
     @objc public var bs_AttributedString: NSAttributedString? {
-        
         set {
             guard let attrValue = newValue else {
                 string = nil
@@ -125,21 +129,23 @@ extension UIPasteboard {
             if let plainText = attrValue._bs_plainText(for: fullRange) {
                 primaryItem[PasteboardUTType.plainText] = plainText
             }
+            let doc = BSTextDocument(nsAttributedString: attrValue)
+            if let jsonData = try? doc.encodeToJSONData() {
+                primaryItem[UIPasteboard.UTTypeBSTextDocument] = jsonData
+            }
             if let data = attrValue._bs_archiveToData() {
                 primaryItem[UIPasteboard.UTTypeAttributedString] = data
             }
             if !primaryItem.isEmpty {
                 newItems.append(primaryItem)
             }
-            
-            attrValue.enumerateAttribute(NSAttributedString.Key(rawValue: TextAttribute.textAttachmentAttributeName), in: fullRange, options: .longestEffectiveRangeNotRequired, using: { atta, range, stop in
-                
+
+            attrValue.enumerateAttribute(NSAttributedString.Key(rawValue: TextAttribute.textAttachmentAttributeName), in: fullRange, options: .longestEffectiveRangeNotRequired) { atta, _, _ in
                 guard let attachment = atta as? TextAttachment else {
                     return
                 }
-                
-                // save image
-                var simpleImage: UIImage? = nil
+
+                var simpleImage: UIImage?
                 if let img = attachment.content as? UIImage {
                     simpleImage = img
                 } else if let imgView = attachment.content as? UIImageView {
@@ -152,11 +158,15 @@ extension UIPasteboard {
                         newItems.append([entry.pasteboardType: entry.data])
                     }
                 }
-            })
+            }
             self.items = newItems
         }
         get {
             for item in items {
+                if let jsonData = item[UIPasteboard.UTTypeBSTextDocument] as? Data,
+                   let doc = try? BSTextDocument.decode(from: jsonData, rangePolicy: .dropInvalid) {
+                    return doc.toNSAttributedString()
+                }
                 if let data = item[UIPasteboard.UTTypeAttributedString] as? Data {
                     return NSAttributedString._bs_unarchive(from: data)
                 }

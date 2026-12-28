@@ -331,4 +331,27 @@ public extension BSLayoutSnapshot {
         let distToEnd = (clusterRange.location + clusterRange.length) - offset
         return distToStart <= distToEnd ? clusterRange.location : (clusterRange.location + clusterRange.length)
     }
+
+    // MARK: - Baseline Geometry (RFC-04)
+
+    /// Y coordinate (from top of layout bounds) of the first visible line's baseline.
+    var firstLineBaselineY: CGFloat? {
+        guard let firstParagraph = paragraphs.first(where: { !$0.lines.isEmpty }),
+              let firstLine = firstParagraph.lines.first else {
+            return nil
+        }
+        return firstParagraph.globalBaselinePosition(for: firstLine, insets: container.insets).y
+    }
+
+    /// Y coordinate (from top of layout bounds) of the last visible line's baseline.
+    var lastLineBaselineY: CGFloat? {
+        if needTruncation, let tLine = truncatedLine {
+            return container.insets.top + truncatedLineParagraphOffset.y + tLine.localBaselinePosition.y
+        }
+        guard let lastParagraph = paragraphs.last(where: { !$0.lines.isEmpty }),
+              let lastLine = lastParagraph.lines.last else {
+            return nil
+        }
+        return lastParagraph.globalBaselinePosition(for: lastLine, insets: container.insets).y
+    }
 }

@@ -3,8 +3,8 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-green.svg?style=flat)](https://raw.githubusercontent.com/a1049145827/BSText/master/LICENSE)&nbsp;
 [![SPM compatible](https://img.shields.io/badge/SPM-compatible-4BC51D.svg?style=flat)](https://swift.org/package-manager/)&nbsp;
 [![CocoaPods](https://img.shields.io/cocoapods/v/BSText.svg?style=flat)](https://cocoapods.org/pods/BSText)&nbsp;
-[![Support](https://img.shields.io/badge/support-iOS%2013%2B-blue.svg?style=flat)](https://developer.apple.com/ios/)&nbsp;
-[![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange.svg?style=flat)](https://swift.org/)
+[![Support](https://img.shields.io/badge/support-iOS%2016%2B-blue.svg?style=flat)](https://developer.apple.com/ios/)&nbsp;
+[![Swift](https://img.shields.io/badge/Swift-6.0%2B-orange.svg?style=flat)](https://swift.org/)
 
 ![鼠奎特](https://github.com/a1049145827/Resources/raw/master/framework/BSText/squirrel.jpg)
 
@@ -28,9 +28,19 @@ Powerful text framework for iOS to display and edit rich text (the prefix 'BS' i
 - Multi-language and VoiceOver support
 - Fully documented
 
-# Architecture
+# Architecture (BSText 3.0)
 
-All Same as [YYText](https://github.com/ibireme/YYText)
+BSText 3.0 is organized into 6 focused modules plus an umbrella compatibility product (`Package.swift` as single source of truth):
+
+| Module | Dependencies | Responsibility |
+| --- | --- | --- |
+| `BSTextCore` | Zero UIKit (`Foundation`, `CoreText`, `CoreGraphics`, `os`) | Value-type document & attributes (`BSTextDocument` Schema v1), `BSLayoutSnapshot`, paragraph incremental CoreText engine, deterministic byte-LRU cache, telemetry |
+| `BSTextRender` | `BSTextCore` | `BSLabel`, `BSViewportTiledRenderer`, `BSBoundedRenderExecutor`, `BSDisplayCommitCoordinator`, `BSDynamicTypeScaler`, `BSAccessibilityContainer`, `BSTextContentCoordinator`, DSL & parsers |
+| `BSTextEditor` | `BSTextCore`, `BSTextRender` | `BSTextView` on native `UITextInteraction`, `UIEditMenuInteraction`, `UITextSelectionDisplayInteraction` (iOS 17+), `UIScribbleInteraction`, `keyboardLayoutGuide`, IME-safe incremental parser & coalesced undo |
+| `BSTextSwiftUI` | `BSTextCore`, `BSTextRender`, `BSTextEditor` | Second-gen SwiftUI `BSRichText` & `BSRichTextEditor` (avoiding `BSText`/`BSTextEditor` module-name shadowing in `.swiftinterface`), baseline alignment, `@ViewBuilder` `BSTextInlineAttachment` overlay, plus 2.x `BSLabelView` / `BSTextViewWrapper` |
+| `BSTextYYImage` | `BSTextRender`, `YYImage` | Optional `YYImage` animated-image adapter |
+| `BSTextCompat` | `BSTextCore`, `BSTextRender`, `BSTextEditor` | 2.x `bs_*` compatibility extensions, `BSTextLegacyMigrator`, and deprecated zero-window interaction stubs |
+| `BSText` (umbrella) | Exports all core targets | Convenience transition product (`@_exported import`) |
 
 # Text Attributes
 
@@ -539,18 +549,49 @@ label.bs.setExpandable(.expandable(lines: 3, more: "More", less: "Less"), text: 
 label.bs.applyParser(BSTextEntityParser(options: .social))
 ```
 
-### SwiftUI (`BSTextSwiftUI`)
+### SwiftUI v2 (`BSTextSwiftUI`) & `BSTextDocument`
 
 ```swift
+import BSTextCore
 import BSTextSwiftUI
 
-BSLabelView {
-    "SwiftUI ".bs.font(.boldSystemFont(ofSize: 16))
-    BSTextAttachment.badge("FAST", fill: .systemGreen, cornerRadius: 4, textColor: .white)
+// Pure value-type document (Codable, Sendable)
+let document = BSTextDocument(
+    plainText: "Hello BSText 3.0",
+    runs: [
+        BSTextDocumentRun(
+            range: BSTextUTF16Range(location: 6, length: 10),
+            attributes: BSTextAttributes(
+                foregroundColor: BSColorValue(light: .init(r: 0.1, g: 0.45, b: 0.91, a: 1.0))
+            )
+        )
+    ]
+)
+
+// Native SwiftUI BSRichText with baseline alignment & @ViewBuilder inline attachment
+HStack(alignment: .firstTextBaseline) {
+    Text("Label:")
+    BSRichText {
+        "BSText 3.0 "
+        BSTextInlineAttachment(id: "badge", size: CGSize(width: 44, height: 20), baselineOffset: -4) {
+            Text("NEW")
+                .font(.caption2.bold())
+                .padding(.horizontal, 6)
+                .background(Color.accentColor.opacity(0.15), in: Capsule())
+        }
+    }
+    .accessibilityMode(.automatic)
+    .enableLinkCustomRotor(true)
 }
-.numberOfLines(3)
-.expandable(.expandable(lines: 3))
+
+// Native SwiftUI BSRichTextEditor with FocusState & document binding
+BSRichTextEditor(document: $document, placeholder: "Type here...")
+    .scrollDisabled(true)
+    .keyboardAvoidanceMode(.layoutGuide)
+    .undoCoalesceInterval(0.45)
 ```
+
+*Legacy `BSLabelView` and `BSTextViewWrapper` remain available for smooth migration.*
 
 ### Custom Image Loader (Kingfisher / SDWebImage / YYImage)
 
@@ -574,50 +615,51 @@ BSTextImagePipeline.shared.loader = KingfisherBSTextLoader()
 
 ### Swift Package Manager
 
-Add `https://github.com/a1049145827/BSText.git` in Xcode or `Package.swift`, and select:
-- `BSText` — core rich-text engine (UIKit/CoreText, zero third-party dependencies)
-- `BSTextSwiftUI` — optional SwiftUI wrappers (`BSLabelView`, `BSTextViewWrapper`)
+Add `https://github.com/a1049145827/BSText.git` in Xcode or `Package.swift`, and select any needed library product:
+- `BSTextCore` — zero-UIKit value model, `BSTextDocument`, and paragraph incremental layout engine
+- `BSTextRender` — `BSLabel`, tiled rendering engine, Dynamic Type, accessibility container, DSL & parsers
+- `BSTextEditor` — modern native `BSTextView` editor stack
+- `BSTextSwiftUI` — native `BSRichText` & `BSRichTextEditor` SwiftUI components (plus `BSLabelView` / `BSTextViewWrapper`)
+- `BSTextYYImage` — optional `YYImage` animated-image adapter
+- `BSTextCompat` — 2.x compatibility APIs & `BSTextLegacyMigrator`
+- `BSText` — umbrella product re-exporting all core modules
 
 ### CocoaPods
 
 ```ruby
-platform :ios, '13.0'
+platform :ios, '16.0'
 use_frameworks!
 
 target 'MyApp' do
-  pod 'BSText'            # Core only (zero external dependencies)
-  # pod 'BSText/SwiftUI'  # Optional SwiftUI wrappers
+  pod 'BSText'            # Core + Render + Editor + Compat (zero external dependencies)
+  # pod 'BSText/SwiftUI'  # Optional SwiftUI components
   # pod 'BSText/YYImage'  # Optional YYImage animated-image adapter
 end
 ```
 
-### Manually
+### XCFramework Build
 
-1. Download all files in the `BSText` subdirectory (exclude `SwiftUI/` and `Adapters/` unless needed).
-2. Add the source files to your Xcode project.
-3. Link with required frameworks:
-   - UIKit
-   - CoreFoundation
-   - CoreText
-   - QuartzCore
-   - Accelerate
-   - ImageIO
-   - UniformTypeIdentifiers (weak-linked for iOS 13)
-4. Import `BSText` (and `BSTextSwiftUI` if using SwiftUI wrappers).
+```bash
+./Scripts/build-xcframeworks.sh --smoke   # Verify Library Evolution build
+./Scripts/build-xcframeworks.sh           # Produce XCFrameworks + .sha256
+```
 
-### Migration Guide (1.x → 2.0)
+### Migration Guide (2.x → 3.0)
 
-| 1.x | 2.0 | Notes |
+| 2.x | 3.0 | Notes |
 | --- | --- | --- |
-| `pod 'BSText'` (pulled `YYImage`) | `pod 'BSText'` (zero deps) or `pod 'BSText/YYImage'` | Default animated/async images use `ImageIO` (`BSTextDefaultImageLoader`); SwiftPM users conform their loader to `BSTextImageLoader`. |
-| `text.length` / `text.ranges(of:)` | `text.bs.utf16Length` / `text.bs.ranges(of:)` | Legacy unprefixed `StringExtension` helpers are deprecated. |
-| `bs_set(color:range:)` | `.bs.color(...)` / `BSAttributedText { ... }` | `bs_*` remains supported; `.bs` DSL uses single-buffer building. |
-| `TextLineStyle` (single enum) | `BSTextLineStyleOptions` (`OptionSet`) | Preserves combinations such as `[.single, .patternDash]`. |
-| `textView.attributedText = ...` for formatting | `textView.bs.toggleFontTrait(...)` / `performIncrementalEdit(_:)` | Preserves Undo/Redo stack and selection cleanly. |
+| `iOS 13.0+` / `Swift 5.9+` | `iOS 16.0+` / `Swift 6.0+` | Full Swift 6 language mode with zero unauthorized `@unchecked Sendable` or `nonisolated(unsafe)`. |
+| Monolithic `BSText` target | 6 focused targets + `BSText` umbrella | Depend on `BSTextCore` / `BSTextRender` / `BSTextEditor` / `BSTextSwiftUI` as needed. |
+| `TextEffectWindow` / `TextMagnifier` / `TextKeyboardManager` | Native `UITextInteraction`, `UITextSelectionDisplayInteraction` (iOS 17+), `UIView.keyboardLayoutGuide` | Deprecated zero-window migration stubs live in `BSTextCompat`. |
+| `UIMenuController` | `UIEditMenuInteraction` | Legacy menu APIs removed. |
+| `BSLabelView` / `BSTextViewWrapper` | `BSRichText` / `BSRichTextEditor` | Native `@Environment`, baseline alignment, `@ViewBuilder` inline attachments & focus sync (no module-name shadowing with `BSText`/`BSTextEditor`). |
+| `textParser` (full-document parse) | `incrementalParser` (`BSTextIncrementalParser`) | Freezes during IME composition; parses only dirty paragraph slices on commit. |
+| `TextArchiver` / `TextUnarchiver` | `BSTextDocument` (`Codable`) + `BSTextLegacyMigrator` | Pure value-type JSON format; also used by `UIPasteboard.UTTypeBSTextDocument`. |
+| `prefersSegmentedAccessibility` | `accessibilityMode` (`.automatic` / `.singleElement` / `.segmented`) | Automatic virtual element tree + `.link` / `Attachments` `UIAccessibilityCustomRotor`. |
 
 ### Requirements
 
-`iOS 13.0+`, `Swift 5.9+`, `Xcode 15+`.
+`iOS 16.0+`, `Swift 6.0+`, `Xcode 16+`.
 
 # License
 
@@ -648,9 +690,19 @@ BSText is released under the MIT license. See LICENSE file for details.
 - 支持多语言，支持 VoiceOver
 - 全部代码都有文档注释
 
-# 架构
+# 架构（BSText 3.0）
 
-本项目架构与 [YYText ](https://github.com/ibireme/YYText) 保持一致
+BSText 3.0 以 `Package.swift` 为单一事实源，拆分为 6 个独立职责模块与 1 个伞状过渡产品：
+
+| 模块 | 依赖 | 核心职责 |
+| --- | --- | --- |
+| `BSTextCore` | 零 UIKit（仅 `Foundation`、`CoreText`、`CoreGraphics`、`os`） | 纯值类型模型与 `BSTextDocument` Schema v1、不可变 `BSLayoutSnapshot`、段落增量 CoreText 排版引擎、确定性字节 LRU 缓存与遥测 |
+| `BSTextRender` | `BSTextCore` | `BSLabel`、`BSViewportTiledRenderer` 条带瓦片引擎、`BSBoundedRenderExecutor`、`BSDisplayCommitCoordinator`、`BSDynamicTypeScaler`、`BSAccessibilityContainer`、`BSTextContentCoordinator`、DSL 与解析器 |
+| `BSTextEditor` | `BSTextCore`, `BSTextRender` | 原生 `UITextInteraction`、`UIEditMenuInteraction`、iOS 17+ `UITextSelectionDisplayInteraction`、`UIScribbleInteraction`、`keyboardLayoutGuide`、IME 安全增量解析与停顿合并撤销栈 |
+| `BSTextSwiftUI` | `BSTextCore`, `BSTextRender`, `BSTextEditor` | 二代 SwiftUI `BSRichText`、`BSRichTextEditor`（避免与 `BSText` / `BSTextEditor` 模块名在 `.swiftinterface` 发生遮蔽）、基线对齐、`@ViewBuilder` `BSTextInlineAttachment` Overlay，兼容 `BSLabelView`/`BSTextViewWrapper` |
+| `BSTextYYImage` | `BSTextRender`, `YYImage` | 可选 `YYImage` 动图适配器 |
+| `BSTextCompat` | `BSTextCore`, `BSTextRender`, `BSTextEditor` | 2.x `bs_*` 兼容扩展、`BSTextLegacyMigrator` 迁移桥与零窗口弃用交互 stub |
+| `BSText`（伞状模块） | 聚合导出以上核心模块 | 便于 2.x 平滑升级的 `@_exported import` 入口 |
 
 # 文本属性
 
@@ -1155,50 +1207,51 @@ TextDebugOption.setSharedDebugOption(debugOption)
 
 ### Swift Package Manager
 
-在 Xcode 或 `Package.swift` 中添加 `https://github.com/a1049145827/BSText.git`，按需选择：
-- `BSText`：核心富文本引擎（零第三方强依赖）
-- `BSTextSwiftUI`：可选 SwiftUI 封装（`BSLabelView`、`BSTextViewWrapper`）
+在 Xcode 或 `Package.swift` 中添加 `https://github.com/a1049145827/BSText.git`，按需引入：
+- `BSTextCore`：零 UIKit 纯值模型、`BSTextDocument` 与段落增量排版内核
+- `BSTextRender`：`BSLabel`、视口瓦片引擎、Dynamic Type、无障碍容器、DSL 与解析器
+- `BSTextEditor`：基于原生 UIKit 交互底座的 `BSTextView` 编辑器
+- `BSTextSwiftUI`：二代 SwiftUI `BSRichText` / `BSRichTextEditor`（兼容 `BSLabelView`、`BSTextViewWrapper`）
+- `BSTextYYImage`：可选 `YYImage` 动图适配器
+- `BSTextCompat`：2.x 兼容 API 与 `BSTextLegacyMigrator`
+- `BSText`：聚合导出以上核心模块的伞状产品
 
 ### CocoaPods
 
 ```ruby
-platform :ios, '13.0'
+platform :ios, '16.0'
 use_frameworks!
 
 target 'MyApp' do
-  pod 'BSText'            # 仅核心模块（零第三方强依赖）
-  # pod 'BSText/SwiftUI'  # 可选 SwiftUI 封装
+  pod 'BSText'            # Core + Render + Editor + Compat（零第三方强依赖）
+  # pod 'BSText/SwiftUI'  # 可选 SwiftUI 组件
   # pod 'BSText/YYImage'  # 可选 YYImage 动图适配器
 end
 ```
 
-### 手动安装
+### 构建 XCFramework
 
-1. 下载 `BSText` 文件夹内的源码（按需排除 `SwiftUI/` 和 `Adapters/`）。
-2. 将源文件添加到你的工程。
-3. 链接以下系统框架：
-   - UIKit
-   - CoreFoundation
-   - CoreText
-   - QuartzCore
-   - Accelerate
-   - ImageIO
-   - UniformTypeIdentifiers（兼容 iOS 13 时设为 Optional）
-4. 导入模块 `import BSText`（使用 SwiftUI 封装时导入 `BSTextSwiftUI`）。
+```bash
+./Scripts/build-xcframeworks.sh --smoke   # 验证 Library Evolution 构建
+./Scripts/build-xcframeworks.sh           # 生成全量 XCFramework 与 .sha256
+```
 
-### 从 1.x 升级至 2.0
+### 从 2.x 升级至 3.0
 
-| 1.x 写法 | 2.0 推荐写法 | 说明 |
+| 2.x | 3.0 推荐写法 | 说明 |
 | --- | --- | --- |
-| `pod 'BSText'`（强依赖 `YYImage`） | `pod 'BSText'`（零外部依赖）或 `pod 'BSText/YYImage'` | 默认动图/异步图改用 `ImageIO`（`BSTextDefaultImageLoader`）；SwiftPM 用户可通过实现 `BSTextImageLoader` 接入三方图片库。 |
-| `text.length` / `text.ranges(of:)` | `text.bs.utf16Length` / `text.bs.ranges(of:)` | 旧版无前缀 `StringExtension` 辅助方法已标记弃用。 |
-| `bs_set(color:range:)` | `.bs.color(...)` / `BSAttributedText { ... }` | 兼容旧 `bs_*`；新 `.bs` DSL 为单缓冲构建。 |
-| `TextLineStyle`（单值枚举） | `BSTextLineStyleOptions`（`OptionSet`） | 支持保留 `[.single, .patternDash]` 等组合线型。 |
-| `textView.attributedText = ...` 做局部格式化 | `textView.bs.toggleFontTrait(...)` / `performIncrementalEdit(_:)` | 保留 Undo/Redo 历史与选区。 |
+| `iOS 13.0+` / `Swift 5.9+` | `iOS 16.0+` / `Swift 6.0+` | 全库开启 Swift 6 严格并发模式，零未授权 `@unchecked Sendable` 与 `nonisolated(unsafe)`。 |
+| 单体 `BSText` Target | 6 模块拆分 + `BSText` 伞状产品 | 可按需只依赖 `BSTextCore` / `BSTextRender` / `BSTextEditor` / `BSTextSwiftUI`。 |
+| `TextEffectWindow` / `TextMagnifier` / `TextKeyboardManager` | 原生 `UITextInteraction`、`UITextSelectionDisplayInteraction`（iOS 17+）、`UIView.keyboardLayoutGuide` | `BSTextCompat` 提供零窗口弃用迁移 stub。 |
+| `UIMenuController` | `UIEditMenuInteraction` | 已彻底移除旧菜单分支。 |
+| `BSLabelView` / `BSTextViewWrapper` | `BSRichText` / `BSRichTextEditor` | 接入 `@Environment`、基线对齐、`@ViewBuilder` 内联附件与焦点同步（避免遮蔽 `BSText` / `BSTextEditor` 模块名）。 |
+| 全量 `textParser` | `incrementalParser`（`BSTextIncrementalParser`） | IME 组合期冻结，提交期仅增量解析脏段落切片。 |
+| `TextArchiver` / `TextUnarchiver` | `BSTextDocument`（`Codable`）+ `BSTextLegacyMigrator` | 纯值类型 JSON 格式，剪贴板同步支持 `UIPasteboard.UTTypeBSTextDocument`。 |
+| `prefersSegmentedAccessibility` | `accessibilityMode`（`.automatic` / `.singleElement` / `.segmented`） | 含高亮/附件时自动启用虚拟元素树与 `.link` / `Attachments` 转子。 |
 
 # 系统要求
 
-该项目最低支持 `iOS 13.0+`、`Swift 5.9+` 与 `Xcode 15+`。
+该项目最低支持 `iOS 16.0+`、`Swift 6.0+` 与 `Xcode 16+`。
 
 # 已知问题
 

@@ -963,6 +963,52 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     package var _asyncLayoutToken: UInt64 = 0
     private var _tiledHost: BSTiledLayerHost?
 
+    /// Single source of truth for document version, dirty paragraphs, and Dynamic Type baselines (RFC-04).
+    public let contentCoordinator = BSTextContentCoordinator()
+
+    /// VoiceOver accessibility tree and custom rotor configuration (RFC-04).
+    public var accessibilityConfiguration = BSTextAccessibilityConfiguration() {
+        didSet {
+            super.isAccessibilityElement = !_usesSegmentedAccessibilityTree()
+        }
+    }
+
+    /// Convenience accessor mapping to `accessibilityConfiguration.mode`.
+    public var accessibilityMode: BSAccessibilityMode {
+        get { accessibilityConfiguration.mode }
+        set { accessibilityConfiguration.mode = newValue }
+    }
+
+    /// Convenience accessor mapping to `accessibilityConfiguration.enableLinkCustomRotor`.
+    public var enableLinkCustomRotor: Bool {
+        get { accessibilityConfiguration.enableLinkCustomRotor }
+        set { accessibilityConfiguration.enableLinkCustomRotor = newValue }
+    }
+
+    /// Optional upper bound (in points) for Dynamic Type font scaling.
+    public var maximumDynamicTypePointSize: CGFloat? {
+        didSet {
+            contentCoordinator.maximumDynamicTypePointSize = maximumDynamicTypePointSize
+            if adjustsFontForContentSizeCategory && maximumDynamicTypePointSize != oldValue {
+                _applyDynamicTypeScalingIfNeeded()
+                _setLayoutNeedUpdate()
+                invalidateIntrinsicContentSize()
+            }
+        }
+    }
+
+    /// Distance from the top of the label to the first visible line's baseline (RFC-04).
+    public var firstLineBaselineOffsetFromTop: CGFloat? {
+        _updateIfNeeded()
+        return innerLayout?.firstLineBaselineOffset
+    }
+
+    /// Distance from the top of the label to the last visible line's baseline (RFC-04).
+    public var lastLineBaselineOffsetFromTop: CGFloat? {
+        _updateIfNeeded()
+        return innerLayout?.lastLineBaselineOffset
+    }
+
     /// Immutable layout snapshot backing this label (RFC-03).
     public var layoutSnapshot: BSLayoutSnapshot? {
         _updateIfNeeded()
@@ -1469,6 +1515,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     /// Defaults to `false` to preserve existing layouts.
     @objc open var adjustsFontForContentSizeCategory: Bool = false {
         didSet {
+            contentCoordinator.adjustsFontForContentSizeCategory = adjustsFontForContentSizeCategory
             if adjustsFontForContentSizeCategory != oldValue {
                 if adjustsFontForContentSizeCategory {
                     _applyDynamicTypeScalingIfNeeded()
@@ -1483,12 +1530,10 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         }
     }
     
-    /// When `true`, `BSLabel` disables single-element accessibility and exposes contiguous
-    /// plain-text and interactive highlight segments as independent `accessibilityElements`.
-    @objc open var prefersSegmentedAccessibility: Bool = false {
-        didSet {
-            isAccessibilityElement = !prefersSegmentedAccessibility
-        }
+    /// Legacy compatibility flag mapped to `accessibilityMode` (`.segmented` vs `.singleElement`).
+    @objc open var prefersSegmentedAccessibility: Bool {
+        get { accessibilityMode == .segmented }
+        set { accessibilityMode = newValue ? .segmented : .singleElement }
     }
     
     /// Number of times a redraw-only update (e.g. Dark Mode trait change) was requested without invalidating layout.
@@ -1505,7 +1550,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         innerContainer.truncationType = .end
         innerContainer.maximumNumberOfRows = numberOfLines
         
-        isAccessibilityElement = !prefersSegmentedAccessibility
+        super.isAccessibilityElement = !_usesSegmentedAccessibilityTree()
         
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (label: BSLabel, _) in
@@ -1533,26 +1578,16 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             _unscaledTextForDynamicType = innerText.copy() as? NSAttributedString
         }
         guard let source = _unscaledTextForDynamicType, source.length > 0 else { return }
-        let scaled = NSMutableAttributedString(attributedString: source)
-        let fullRange = NSRange(location: 0, length: scaled.length)
-        scaled.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
-            guard let font = value as? UIFont else { return }
-            let scaledFont: UIFont
-            if let textStyle = font.fontDescriptor.object(forKey: .textStyle) as? UIFont.TextStyle {
-                let preferred = UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traitCollection)
-                let symbolicTraits = font.fontDescriptor.symbolicTraits
-                if !symbolicTraits.isEmpty, let styledDescriptor = preferred.fontDescriptor.withSymbolicTraits(symbolicTraits) {
-                    scaledFont = UIFont(descriptor: styledDescriptor, size: preferred.pointSize)
-                } else {
-                    scaledFont = preferred
-                }
-            } else {
-                let baseFont = UIFont(descriptor: font.fontDescriptor, size: font.pointSize)
-                scaledFont = UIFontMetrics.default.scaledFont(for: baseFont, compatibleWith: traitCollection)
-            }
-            scaled.addAttribute(.font, value: scaledFont, range: range)
-        }
-        innerText = scaled
+        contentCoordinator.adjustsFontForContentSizeCategory = true
+        contentCoordinator.maximumDynamicTypePointSize = maximumDynamicTypePointSize
+        contentCoordinator.defaultFont = _font
+        let scaled = BSDynamicTypeScaler.scaledAttributedString(
+            source,
+            traitCollection: traitCollection,
+            defaultFont: _font,
+            maximumPointSize: maximumDynamicTypePointSize
+        )
+        innerText = (scaled.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: scaled)
         _updateOuterTextProperties()
     }
     
@@ -1822,61 +1857,131 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         }
     }
     
-    /// Exposes segmented plain-text and interactive highlight elements when `prefersSegmentedAccessibility` is enabled.
-    override open var accessibilityElements: [Any]? {
-        get {
-            guard prefersSegmentedAccessibility else {
-                return super.accessibilityElements
+    private func _hasInteractiveHighlights(in sourceText: NSAttributedString) -> Bool {
+        guard sourceText.length > 0 else { return false }
+        var found = false
+        let full = NSRange(location: 0, length: sourceText.length)
+        sourceText.enumerateAttributes(in: full, options: []) { attrs, _, stop in
+            if attrs[.bsHighlightSpec] != nil || attrs[.bsHighlight] != nil {
+                found = true
+                stop.pointee = true
             }
-            let sourceText = innerLayout?.text ?? innerText
-            guard sourceText.length > 0 else { return [] }
-            let fullRange = NSRange(location: 0, length: sourceText.length)
-            var elements: [UIAccessibilityElement] = []
-            sourceText.enumerateAttribute(.bsHighlight, in: fullRange, options: []) { value, range, _ in
-                let rawRect = self.innerLayout?.rect(for: TextRange.range(with: range)) ?? self.bounds
-                let frameInContainer = self.innerLayout != nil ? self._convertRect(fromLayout: rawRect) : rawRect
-                let spec = range.location < sourceText.length
-                    ? sourceText.attribute(.bsHighlightSpec, at: range.location, effectiveRange: nil) as? BSHighlightSpec
-                    : nil
-                let hasSpecAction = spec != nil && self.onAction != nil
-                if let highlight = value as? TextHighlight {
-                    let action = highlight.tapAction ?? self.highlightTapAction
-                    let title: String?
-                    if let explicit = spec?.accessibilityLabel, !explicit.isEmpty {
-                        title = explicit
-                    } else {
-                        title = self._accessibleHighlightTitle(for: highlight, in: sourceText, range: range)
-                    }
-                    let element = BSTextHighlightAccessibilityElement(accessibilityContainer: self) { [weak self] in
-                        guard let self = self else { return false }
-                        let rect = self.innerLayout?.rect(for: TextRange.range(with: range)) ?? self.bounds
-                        let didDispatch = self._dispatchHighlightAction(trigger: .tap, at: range, rect: rect)
-                        if let action = action {
-                            action(self, sourceText, range, rect)
-                            return true
-                        }
-                        return didDispatch
-                    }
-                    element.accessibilityLabel = title
-                    element.accessibilityTraits = (action != nil || hasSpecAction) ? .link : .staticText
-                    element.accessibilityFrameInContainerSpace = frameInContainer.isNull ? self.bounds : frameInContainer
-                    elements.append(element)
-                } else {
-                    let segmentText = (sourceText.string as NSString).substring(with: range)
-                        .replacingOccurrences(of: "\u{FFFC}", with: "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !segmentText.isEmpty else { return }
-                    let element = UIAccessibilityElement(accessibilityContainer: self)
-                    element.accessibilityLabel = segmentText
-                    element.accessibilityTraits = .staticText
-                    element.accessibilityFrameInContainerSpace = frameInContainer.isNull ? self.bounds : frameInContainer
-                    elements.append(element)
+        }
+        return found
+    }
+
+    private func _hasAccessibleAttachments(in sourceText: NSAttributedString) -> Bool {
+        guard sourceText.length > 0 else { return false }
+        var found = false
+        let full = NSRange(location: 0, length: sourceText.length)
+        sourceText.enumerateAttributes(in: full, options: []) { attrs, _, stop in
+            if let spec = attrs[.bsAttachmentSpec] as? BSAttachmentSpec {
+                if let backed = spec.backedText?.trimmingCharacters(in: .whitespacesAndNewlines), !backed.isEmpty {
+                    found = true
+                    stop.pointee = true
+                    return
+                }
+                if case .string(let payloadLabel)? = spec.payload["accessibilityLabel"],
+                   !payloadLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    found = true
+                    stop.pointee = true
+                    return
                 }
             }
-            return elements
+            if let att = attrs[.bsAttachment] as? TextAttachment {
+                if let view = att.content as? UIView, let label = view.accessibilityLabel, !label.isEmpty {
+                    found = true
+                    stop.pointee = true
+                } else if let obj = att.content as? NSObject, let label = obj.accessibilityLabel, !label.isEmpty {
+                    found = true
+                    stop.pointee = true
+                } else if let label = att.userInfo?["accessibilityLabel"] as? String, !label.isEmpty {
+                    found = true
+                    stop.pointee = true
+                }
+            }
+        }
+        return found
+    }
+
+    private func _usesSegmentedAccessibilityTree() -> Bool {
+        let sourceText = innerLayout?.text ?? innerText
+        return BSAccessibilityContainer.shouldUseSegmentedTree(
+            mode: accessibilityConfiguration.mode,
+            isEditableInput: false,
+            hasInteractiveHighlights: _hasInteractiveHighlights(in: sourceText),
+            hasAccessibleAttachments: _hasAccessibleAttachments(in: sourceText)
+        )
+    }
+
+    private func _buildVirtualAccessibilityElements() -> [BSTextVirtualAccessibilityElement] {
+        let sourceText = innerLayout?.text ?? innerText
+        guard sourceText.length > 0 else { return [] }
+        return BSAccessibilityContainer.buildElements(
+            container: self,
+            sourceText: sourceText,
+            snapshot: innerLayout?.snapshot,
+            layoutDirection: effectiveUserInterfaceLayoutDirection,
+            convertRectFromLayout: { [weak self] rect in
+                guard let self = self, self.innerLayout != nil else { return rect }
+                return self._convertRect(fromLayout: rect)
+            },
+            activateHighlight: { [weak self] range, rect in
+                guard let self = self else { return false }
+                let didDispatch = self._dispatchHighlightAction(trigger: .tap, at: range, rect: rect)
+                let legacyHighlight = (range.location < sourceText.length)
+                    ? sourceText.attribute(.bsHighlight, at: range.location, effectiveRange: nil) as? TextHighlight
+                    : nil
+                if let action = legacyHighlight?.tapAction ?? self.highlightTapAction {
+                    action(self, sourceText, range, rect)
+                    return true
+                }
+                return didDispatch
+            }
+        )
+    }
+
+    override open var isAccessibilityElement: Bool {
+        get {
+            return !_usesSegmentedAccessibilityTree()
+        }
+        set {
+            super.isAccessibilityElement = newValue
+        }
+    }
+
+    /// Exposes semantic plain-text, link, and attachment virtual elements when segmented or automatic mode activates.
+    override open var accessibilityElements: [Any]? {
+        get {
+            guard _usesSegmentedAccessibilityTree() else {
+                return super.accessibilityElements
+            }
+            return _buildVirtualAccessibilityElements()
         }
         set {
             super.accessibilityElements = newValue
+        }
+    }
+
+    /// Exposes `.link` and attachment `UIAccessibilityCustomRotor` entries for VoiceOver navigation.
+    override open var accessibilityCustomRotors: [UIAccessibilityCustomRotor]? {
+        get {
+            guard _usesSegmentedAccessibilityTree() else {
+                return super.accessibilityCustomRotors
+            }
+            let elements = _buildVirtualAccessibilityElements()
+            let built = BSAccessibilityContainer.buildCustomRotors(
+                elements: elements,
+                enableLinkRotor: accessibilityConfiguration.enableLinkCustomRotor,
+                attachmentRotorTitle: accessibilityConfiguration.attachmentRotorTitle
+            )
+            if built.isEmpty {
+                return super.accessibilityCustomRotors
+            }
+            return (super.accessibilityCustomRotors ?? []) + built
+        }
+        set {
+            super.accessibilityCustomRotors = newValue
         }
     }
     
@@ -2220,19 +2325,5 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         }
         
         return task
-    }
-}
-
-@MainActor
-fileprivate final class BSTextHighlightAccessibilityElement: UIAccessibilityElement {
-    private let activateHandler: () -> Bool
-
-    init(accessibilityContainer container: Any, activateHandler: @escaping () -> Bool) {
-        self.activateHandler = activateHandler
-        super.init(accessibilityContainer: container)
-    }
-
-    override func accessibilityActivate() -> Bool {
-        return activateHandler()
     }
 }

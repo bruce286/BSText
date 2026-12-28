@@ -262,6 +262,16 @@ public final class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, Se
         return built
     }
 
+    /// Distance from layout top edge to the first visible line's baseline.
+    public var firstLineBaselineOffset: CGFloat? {
+        return snapshot.firstLineBaselineY
+    }
+
+    /// Distance from layout top edge to the last visible line's baseline.
+    public var lastLineBaselineOffset: CGFloat? {
+        return snapshot.lastLineBaselineY
+    }
+
     private func _buildSnapshot() -> BSLayoutSnapshot {
         let s = storage.withLockUnchecked { $0 }
         let c = s.container ?? TextContainer()
@@ -412,7 +422,7 @@ public final class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, Se
             rowCount: s.rowCount,
             needTruncation: s.needTruncation,
             truncatedLine: truncatedFragment,
-            truncatedLineParagraphOffset: CGPoint(x: insets.left, y: insets.top),
+            truncatedLineParagraphOffset: .zero,
             drawFlags: flags,
             attachments: attPlacements,
             highlights: [],
@@ -470,8 +480,8 @@ public final class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, Se
         if let truncFrag = snapshot.truncatedLine {
             let lastParaOffset = snapshot.paragraphs.last?.ctStringOffset() ?? 0
             let pos = CGPoint(
-                x: snapshot.truncatedLineParagraphOffset.x + truncFrag.localBaselinePosition.x,
-                y: snapshot.truncatedLineParagraphOffset.y + truncFrag.localBaselinePosition.y
+                x: insets.left + snapshot.truncatedLineParagraphOffset.x + truncFrag.localBaselinePosition.x,
+                y: insets.top + snapshot.truncatedLineParagraphOffset.y + truncFrag.localBaselinePosition.y
             )
             let tLine = TextLine.lineWith(
                 ctLine: truncFrag.ctLine.ctLine,

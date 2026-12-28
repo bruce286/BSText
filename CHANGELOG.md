@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.0.0 (M4 & 3.0.0 GA — Native Interactions, Accessibility, Dynamic Type & SwiftUI v2)
+
+### Native Interaction Stack & Editor Modernization
+- **Retired 2015 custom-window interaction stack**: removed `TextEffectWindow`, `TextMagnifier`, `TextKeyboardManager`, and `TextSelectionView` from `BSTextEditor` (zero extra `UIWindow` allocations, zero private keyboard class probing, zero `window.layer.render`, zero `UIMenuController`). Added deprecated zero-window migration stubs in `BSTextCompat.BSTextLegacyInteractionCompat`.
+- **Native UIKit interaction controller**: added `BSTextInteractionController`, `BSTextEditorConfiguration`, `BSTextEditorDelegate`, `BSCaretFallbackView` (CAKeyframeAnimation caret respecting Reduce Motion, zero `Timer`), `UITextInteraction` (`.editable`/`.nonEditable`), `UIEditMenuInteraction`, `UIScribbleInteraction`, iOS 17+ `UITextSelectionDisplayInteraction`, `UIView.keyboardLayoutGuide` avoidance (`.layoutGuide`/`.manual`), and external keyboard shortcuts (`Cmd+Z`, `Shift+Cmd+Z`, `Cmd+B`, `Cmd+I`, `Cmd+U`).
+- **IME-safe incremental parsing & coalesced Undo**: added `BSTextContentCoordinator`, `BSTextIncrementalParser`, `BSLegacyParserAdapter`, and `BSIncrementalUndoCoordinator` (0.45s typing/delete coalescing, single-step IME composition grouping, bridged directly to `UIResponder.undoManager`). Removed the 36-language hardcoded undo alert dictionary.
+- **Pasteboard document format**: added `UIPasteboard.UTTypeBSTextDocument` (`com.BlueSky.BSTextDocument`) and `bs_Document` JSON round-trip with read-wide/write-strict fallback and zero-read metadata probing.
+
+### Accessibility & Dynamic Type
+- **First-class accessibility container**: added `BSAccessibilityContainer`, `BSAccessibilityMode` (`.automatic`/`.singleElement`/`.segmented`), `BSTextAccessibilityConfiguration`, `BSTextVirtualAccessibilityElement`, RTL same-line ordering, icon-only highlight label fallback, and built-in `.link` / `Attachments` `UIAccessibilityCustomRotor` navigation with automatic scroll-into-view.
+- **Unified single-scale Dynamic Type**: added `BSDynamicTypeScaler` with single-pass `.textStyle` scaling (zero double inflation) and optional `maximumDynamicTypePointSize` cap shared across `BSLabel`, `BSTextView`, and SwiftUI.
+
+### Second-Gen SwiftUI (`BSTextSwiftUI`)
+- **Native `BSRichText` & `BSRichTextEditor`**: named to avoid shadowing the `BSText` umbrella and `BSTextEditor` module names in `.swiftinterface` (Library Evolution), CocoaPods, and SPM; added `@Environment` propagation, `ProposedViewSize` boundary handling, `SwiftUI.Layout` first/last baseline alignment driven by `BSLayoutSnapshot.firstLineBaselineY`/`lastLineBaselineY`, `.scrollDisabled(true)` auto-sizing, `.bsFocused` / `FocusState` sync, and `@ViewBuilder` `BSTextInlineAttachment` overlay rendering (zero `UIView`/`UIHostingController` inside `NSAttributedString`).
+- **CI & Docs GA**: added CI static check banning legacy window/keyboard/menu API literals in `Sources/`, added `BSTextM4InteractionAccessibilitySwiftUITests`, silenced deprecated stub warning in `BSTextP0RegressionTests`, finalized `docs/plans/rfc-04-modern-editor-swiftui.md` and `docs/plans/README.md`, and upgraded `README.md` (EN/ZH) to 3.0.0.
+
 ## 3.0.0 (M3 — Incremental Paragraph Layout, Viewport Tiled Rendering & Bounded Concurrency)
 
 ### Layout Engine & Snapshots

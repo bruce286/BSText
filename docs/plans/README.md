@@ -10,7 +10,7 @@
 | [rfc-01-modular-packaging.md](./rfc-01-modular-packaging.md) | 多 Target 模块化分包、零 UIKit `BSTextCore`、单一事实源构建与黄金图门禁 | M1 | 已落地验证（M1 完成） |
 | [rfc-02-value-model-swift6.md](./rfc-02-value-model-swift6.md) | 不可变 CoW 值模型、Swift 6 严格并发清零、`BSTextDocument` Schema v1 | M2 | 已落地验证（M2 完成） |
 | [rfc-03-layout-tiled-engine.md](./rfc-03-layout-tiled-engine.md) | 不可变 `BSLayoutSnapshot`、段落增量排版与 `256 pt` 视口条带瓦片引擎 | M3 | 已落地验证（M3 完成） |
-| [rfc-04-modern-editor-swiftui.md](./rfc-04-modern-editor-swiftui.md) | 原生 `UITextInteraction`/`keyboardLayoutGuide` 底座、无障碍转子与二代 SwiftUI | M4 | 已定稿（待 M4） |
+| [rfc-04-modern-editor-swiftui.md](./rfc-04-modern-editor-swiftui.md) | 原生 `UITextInteraction`/`keyboardLayoutGuide` 底座、无障碍转子与二代 SwiftUI | M4 | 已落地验证（M4 / 3.0.0 GA 完成） |
 
 ## 5 项已拍板架构决议（全部按推荐方案定稿）
 
@@ -39,5 +39,5 @@
 | M0 | 冻结 5 项跨 RFC 决策与命名规范 | 已完成 |
 | M1 | 6-Target + 伞状模块落地、`Package.swift` Swift 6.0、黄金图 Snapshot、淘汰 `Framework/BSText.xcodeproj` | 已完成（六重门禁全绿） |
 | M2 | 纯 CoW 值模型、`BSTextDocument` Schema v1、全库 `@unchecked Sendable` 收敛 | 已完成（六重门禁全绿） |
-| M3 | `BSLayoutSnapshot`、段落级增量排版、条带瓦片双模渲染与 `OSSignposter` 观测 | 已落地（待门禁验收） |
-| M4 | 退役自绘窗口交互栈、原生 `UITextInteraction`/`keyboardLayoutGuide`、二代 SwiftUI 与 `3.0.0` GA | 待开始 |
+| M3 | `BSLayoutSnapshot`、段落级增量排版、条带瓦片双模渲染与 `OSSignposter` 观测 | 已完成（六重门禁全绿，`c770ed9`） |
+| M4 | 退役自绘窗口交互栈、原生 `UITextInteraction`/`keyboardLayoutGuide`、二代 SwiftUI（`BSRichText` / `BSRichTextEditor`）与 `3.0.0` GA | 已落地（待门禁验收） |

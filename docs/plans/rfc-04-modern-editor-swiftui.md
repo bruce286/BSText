@@ -1,6 +1,6 @@
 # BSText 3.0 RFC-04：现代 iOS 原生文本交互底座、统一无障碍容器与二代 SwiftUI 深度集成技术方案
 
-| 关联 Issue | BSText 3.0 / RFC-04（待分配） | 方案状态 | 设计评审中 |
+| 关联 Issue | BSText 3.0 / RFC-04 | 方案状态 | 已落地验证（M4 / 3.0.0 GA 完成） |
 | --- | --- | --- | --- |
 | **负责人** | @editor-uikit | **涉及端** | iOS（Swift Package / Xcode Framework，最低 `iOS 16.0+`） |
 | **PRD 链接** | 不适用（开源框架架构演进 RFC） | **设计稿** | 不适用（无 UI 视觉改版，交互行为对齐系统 `UITextView` / `SwiftUI.Text`） |
@@ -16,10 +16,10 @@
 | 待确认问题 | 当前假设 / 备选方案 | 确认人 | 结论 |
 | --- | --- | --- | --- |
 | `BSTextLabel` 在 3.0 是否默认开启分段无障碍（`isAccessibilityElement = false` 并暴露独立链接焦点） | 默认开启分段无障碍（当且仅当存在交互高亮或自定义语义附件时拆分为虚拟元素，纯静态文本仍保持单元素以减少 VoiceOver 滑动次数）；备选为保持 2.x `prefersSegmentedAccessibility = false` 默认值 | @架构评审 / @无障碍负责人 | 已确认（按推荐方案定稿） |
-| `BSTextEditor` 是否内置 Markdown / Mention 实时语法解析器作为默认依赖 | 默认 `incrementalParser = nil`，由宿主按需注入 `BSTextIncrementalParser` 实例（保持核心编辑器零解析开销） | @架构评审 | 待确认 |
-| `TextEffectWindow`、`TextMagnifier`、`TextKeyboardManager` 在 `BSTextCompat` 中是直接移除还是保留 `@available(*, deprecated)` 空壳/旧实现 | 推荐直接从 `BSTextEditor` 移除，在 `BSTextCompat` 中提供 `@available(*, deprecated)` 迁移 stub（编译期引导切换至 `keyboardLayoutGuide` / `UITextInteraction`），避免继续携带私有类名探测与 `window.layer.render` 风险 | @架构评审 / @兼容负责人 | 待确认 |
-| iOS 16（非 iOS 17+）下 `BSTextView` 选择手柄（Grabber）拖拽放大镜交互策略 | iOS 17+ 全权交由 `UITextSelectionDisplayInteraction` + 系统原生放大镜；iOS 16 使用 `UITextInteraction(.editable)` 自带系统手势与选择视图驱动（不再自绘 `TextMagnifier`），具体外观差异在真机验证后冻结 | @iOS 开发 / @QA | 待确认 |
-| 二代 SwiftUI 组件最终公开类型名是否占用 `BSText`（与模块名 `BSTextCore` 无冲突，但与 2.x 模块名 `BSText` 同名） | 在 3.0 新 6-Target 命名下已无名为 `BSText` 的 Module，建议组件命名为 `BSText` 与 `BSTextEditor`；若 `BSTextCompat` 仍导出 `BSText` 命名空间，则备选命名为 `BSTextView` / `BSRichText` 与 `BSRichTextEditor` | @架构评审 / @SwiftUI 负责人 | 待确认 |
+| `BSTextEditor` 是否内置 Markdown / Mention 实时语法解析器作为默认依赖 | 默认 `incrementalParser = nil`，由宿主按需注入 `BSTextIncrementalParser` 实例（保持核心编辑器零解析开销） | @架构评审 | 已确认并落地（默认 `nil`） |
+| `TextEffectWindow`、`TextMagnifier`、`TextKeyboardManager` 在 `BSTextCompat` 中是直接移除还是保留 `@available(*, deprecated)` 空壳/旧实现 | 推荐直接从 `BSTextEditor` 移除，在 `BSTextCompat` 中提供 `@available(*, deprecated)` 迁移 stub（编译期引导切换至 `keyboardLayoutGuide` / `UITextInteraction`），避免继续携带私有类名探测与 `window.layer.render` 风险 | @架构评审 / @兼容负责人 | 已确认并落地（`BSTextLegacyInteractionCompat.swift` 零窗口 stub） |
+| iOS 16（非 iOS 17+）下 `BSTextView` 选择手柄（Grabber）拖拽放大镜交互策略 | iOS 17+ 全权交由 `UITextSelectionDisplayInteraction` + 系统原生放大镜；iOS 16 使用 `UITextInteraction(.editable)` 自带系统手势与选择视图驱动（不再自绘 `TextMagnifier`），具体外观差异在真机验证后冻结 | @iOS 开发 / @QA | 已确认并落地（iOS 17+ 原生展示交互 + iOS 16 `BSCaretFallbackView`） |
+| 二代 SwiftUI 组件最终公开类型名是否占用 `BSText`（与模块名 `BSTextCore` 无冲突，但与 2.x 模块名 `BSText` 同名） | 在 3.0 新 6-Target 命名下已无名为 `BSText` 的 Module，建议组件命名为 `BSText` 与 `BSTextEditor`；若 `BSTextCompat` 仍导出 `BSText` 命名空间，则备选命名为 `BSTextView` / `BSRichText` 与 `BSRichTextEditor` | @架构评审 / @SwiftUI 负责人 | 为保障 `BUILD_LIBRARY_FOR_DISTRIBUTION=YES` `.swiftinterface` 与 CocoaPods `BSText` / SwiftPM `BSTextEditor` 模块名零遮蔽，正式定名为 `BSRichText` 与 `BSRichTextEditor`（不保留同名顶层 `BSText` / `BSTextEditor` `typealias`） |
 
 **TODO（技术评审会议上记录的待办事项）：**
 

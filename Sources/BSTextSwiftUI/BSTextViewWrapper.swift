@@ -4,7 +4,7 @@ import BSTextCore
 import BSTextRender
 import BSTextEditor
 
-/// SwiftUI wrapper around `BSTextEditor.BSTextView` supporting `@Binding` two-way sync,
+/// SwiftUI wrapper around `BSTextView` supporting `@Binding` two-way sync,
 /// value-diffed updates, placeholder, parser, and change callbacks.
 @available(iOS 13.0, *)
 public struct BSTextViewWrapper: UIViewRepresentable {
@@ -58,20 +58,20 @@ public struct BSTextViewWrapper: UIViewRepresentable {
         Coordinator(parent: self)
     }
 
-    public func makeUIView(context: Context) -> BSTextEditor.BSTextView {
-        let textView = BSTextEditor.BSTextView()
+    public func makeUIView(context: Context) -> BSTextView {
+        let textView = BSTextView()
         textView.delegate = context.coordinator
         configure(textView, coordinator: context.coordinator, force: true)
         return textView
     }
 
-    public func updateUIView(_ uiView: BSTextEditor.BSTextView, context: Context) {
+    public func updateUIView(_ uiView: BSTextView, context: Context) {
         context.coordinator.parent = self
         configure(uiView, coordinator: context.coordinator, force: false)
     }
 
     @available(iOS 16.0, *)
-    public func sizeThatFits(_ proposal: ProposedViewSize, uiView: BSTextEditor.BSTextView, context: Context) -> CGSize? {
+    public func sizeThatFits(_ proposal: ProposedViewSize, uiView: BSTextView, context: Context) -> CGSize? {
         if isScrollEnabled && proposal.height != nil {
             return nil
         }
@@ -126,7 +126,7 @@ public struct BSTextViewWrapper: UIViewRepresentable {
         return CGSize(width: measuredWidth, height: measuredHeight)
     }
 
-    private func configure(_ textView: BSTextEditor.BSTextView, coordinator: Coordinator, force: Bool) {
+    private func configure(_ textView: BSTextView, coordinator: Coordinator, force: Bool) {
         if force || textView.isEditable != isEditable {
             textView.isEditable = isEditable
         }
@@ -212,7 +212,7 @@ public struct BSTextViewWrapper: UIViewRepresentable {
             self.parent = parent
         }
 
-        public func textViewDidChange(_ textView: BSTextEditor.BSTextView) {
+        public func textViewDidChange(_ textView: BSTextView) {
             guard !isApplyingSwiftUIUpdate else { return }
             isUpdatingFromUIKit = true
             defer { isUpdatingFromUIKit = false }

@@ -22,11 +22,10 @@ extension BSTextView {
         if text == "" {
             return
         }
-        if !NSEqualRanges(_lastTypeRange ?? NSMakeRange(0, 0), _selectedTextRange.asRange) {
-            _saveToUndoStack()
-            _resetRedoStack()
+        if !NSEqualRanges(_lastTypeRange ?? NSRange(location: 0, length: 0), _selectedTextRange.asRange) {
+            _undoCoordinator.sealCurrentGroup()
         }
-        replace(_selectedTextRange, withText: text)
+        _replaceRangeWithUndo(_selectedTextRange, withText: text, kind: .typing)
     }
     
     public func deleteBackward() {
@@ -61,10 +60,9 @@ extension BSTextView {
             }
         }
         if !NSEqualRanges(_lastTypeRange ?? NSRange(location: 0, length: 0), _selectedTextRange.asRange) {
-            _saveToUndoStack()
-            _resetRedoStack()
+            _undoCoordinator.sealCurrentGroup()
         }
-        replace(TextRange(range: range), withText: "")
+        _replaceRangeWithUndo(TextRange(range: range), withText: "", kind: .delete)
     }
     
     // MARK: - @protocol UITextInput
@@ -99,6 +97,7 @@ extension BSTextView {
             state.deleteConfirm = false
             state.typingAttributesOnce = false
             
+            _undoCoordinator.sealCurrentGroup()
             _inputDelegate?.selectionWillChange(self)
             _selectedTextRange = n
             _lastTypeRange = _selectedTextRange.asRange
@@ -139,10 +138,12 @@ extension BSTextView {
                 return
             }
         }
+        if let ed = editorDelegate, !ed.textEditor(self, shouldChangeTextIn: replaceRange, replacementText: markedText) {
+            return
+        }
         
-        if !NSEqualRanges(_lastTypeRange ?? NSRange(location: 0, length: 0), _selectedTextRange.asRange) {
-            _saveToUndoStack()
-            _resetRedoStack()
+        if existingMarkedRange == nil && allowsUndoAndRedo {
+            _undoCoordinator.beginMarkedComposition(baseline: _innerText, selectedRange: _selectedTextRange.asRange)
         }
         
         var needApplyHolderAttribute = false
@@ -165,6 +166,10 @@ extension BSTextView {
         if markedLength == 0 {
             _markedTextRange = nil
             _selectedTextRange = _correctedTextRange(TextRange(range: NSRange(location: safeLoc, length: 0))) ?? TextRange(range: NSRange(location: 0, length: 0))
+            _recordCoordinatorMutation(editedRange: NSRange(location: safeLoc, length: 0), preserveUnscaledBaseline: false)
+            if allowsUndoAndRedo {
+                _undoCoordinator.commitMarkedComposition(currentText: _innerText, selectedRange: _selectedTextRange.asRange)
+            }
         } else {
             let newMarkedRange = _correctedTextRange(TextRange(range: NSRange(location: safeLoc, length: markedLength)))
             _markedTextRange = newMarkedRange
@@ -177,6 +182,7 @@ extension BSTextView {
             let clampedSelLoc = max(0, min(selectedRange.location == NSNotFound ? markedLength : selectedRange.location, markedLength))
             let clampedSelLen = max(0, min(selectedRange.length, markedLength - clampedSelLoc))
             _selectedTextRange = _correctedTextRange(TextRange(range: NSRange(location: safeLoc + clampedSelLoc, length: clampedSelLen))) ?? TextRange(range: NSRange(location: 0, length: 0))
+            _recordCoordinatorMutation(editedRange: NSRange(location: safeLoc, length: markedLength), preserveUnscaledBaseline: false)
         }
         
         _inputDelegate?.selectionDidChange(self)
@@ -187,24 +193,28 @@ extension BSTextView {
         _updateSelectionView()
         _scrollRangeToVisible(_selectedTextRange)
         
-        _outerDelegate?.textViewDidChange?(self)
-        
-        NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidChangeNotification), object: self)
+        _notifyTextDidChange()
         
         _lastTypeRange = _selectedTextRange.asRange
     }
     
     public func unmarkText() {
-        let hadMarkedText = (_markedTextRange != nil)
+        let previousMarkedRange = _markedTextRange?.asRange
+        let hadMarkedText = (previousMarkedRange != nil)
         _markedTextRange = nil
+        contentCoordinator.updateMarkedTextRange(nil)
         _endTouchTracking()
         _hideMenu()
         if hadMarkedText {
             _inputDelegate?.textWillChange(self)
             _inputDelegate?.selectionWillChange(self)
         }
-        if _parseText() {
+        let dirtyRanges: [NSRange]? = previousMarkedRange.map { [$0] }
+        if _parseText(dirtyRanges: dirtyRanges) {
             state.needUpdate = true
+        }
+        if hadMarkedText && allowsUndoAndRedo {
+            _undoCoordinator.commitMarkedComposition(currentText: _innerText, selectedRange: _selectedTextRange.asRange)
         }
         
         _updateIfNeeded()
@@ -216,14 +226,16 @@ extension BSTextView {
         _updateSelectionView()
         _scrollRangeToVisible(_selectedTextRange)
         if hadMarkedText {
-            _outerDelegate?.textViewDidChange?(self)
-            NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidChangeNotification), object: self)
+            _notifyTextDidChange()
             _lastTypeRange = _selectedTextRange.asRange
         }
     }
     
     public func replace(_ range: UITextRange, withText text: String) {
-        
+        _replaceRangeWithUndo(range, withText: text, kind: text.isEmpty ? .delete : .typing)
+    }
+
+    internal func _replaceRangeWithUndo(_ range: UITextRange, withText text: String, kind: BSUndoEditKind) {
         guard let textRange = range as? TextRange else {
             return
         }
@@ -243,7 +255,14 @@ extension BSTextView {
                 return
             }
         }
+        if let ed = editorDelegate, !ed.textEditor(self, shouldChangeTextIn: range.asRange, replacementText: text) {
+            return
+        }
         
+        let shouldRecordUndo = allowsUndoAndRedo && _markedTextRange == nil && !state.insideUndoBlock
+        let beforeText: NSAttributedString? = shouldRecordUndo ? ((_innerText.copy() as? NSAttributedString) ?? NSAttributedString()) : nil
+        let beforeSelection = _selectedTextRange.asRange
+
         var useInnerAttributes = false
         if _innerText.length > 0 {
             if range.start.offset == 0 && range.end.offset == _innerText.length {
@@ -256,7 +275,6 @@ extension BSTextView {
                 }
             }
         } else {
-            // no text
             useInnerAttributes = true
         }
         var applyTypingAttributes = false
@@ -275,15 +293,25 @@ extension BSTextView {
         _hideMenu()
         
         _replace(range, withText: text, notifyToDelegate: true)
+        let newRange = NSRange(location: range.asRange.location, length: text.utf16.count)
         if useInnerAttributes {
             _innerText._bs_setAttributes(_typingAttributesHolder._bs_attributes)
         } else if applyTypingAttributes {
-            let newRange = NSRange(location: range.asRange.location, length: text.utf16.count)
             for (key, obj) in _typingAttributesHolder._bs_attributes ?? [:] {
                 self._innerText._bs_set(attribute: key, value: obj, range: newRange)
             }
         }
-        _parseText()
+        _recordCoordinatorMutation(editedRange: newRange, preserveUnscaledBaseline: false)
+        _parseText(dirtyRanges: [newRange])
+        if let beforeText = beforeText {
+            _undoCoordinator.recordEdit(
+                kind: kind,
+                beforeText: beforeText,
+                afterText: _innerText,
+                beforeSelectedRange: beforeSelection,
+                afterSelectedRange: _selectedTextRange.asRange
+            )
+        }
         _updateOuterProperties()
         _update()
         
@@ -291,9 +319,7 @@ extension BSTextView {
             _scrollRangeToVisible(_selectedTextRange)
         }
         
-        _outerDelegate?.textViewDidChange?(self)
-        
-        NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidChangeNotification), object: self)
+        _notifyTextDidChange()
         
         _lastTypeRange = _selectedTextRange.asRange
     }

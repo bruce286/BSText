@@ -1,8 +1,8 @@
 //
 //  BSTextView+Editing.swift
-//  BSText
+//  BSTextEditor
 //
-//  Delta undo/redo, text replacement, parser, data detector, and pasteboard helpers.
+//  Coalescing delta undo/redo, text replacement, dirty-paragraph parsing, data detector, and pasteboard helpers.
 //
 
 import UIKit
@@ -15,7 +15,10 @@ extension BSTextView {
         if pasteboard.hasStrings {
             return true
         }
-        if allowsPasteAttributedString && pasteboard.contains(pasteboardTypes: [UIPasteboard.UTTypeAttributedString]) {
+        if allowsPasteAttributedString && pasteboard.contains(pasteboardTypes: [
+            UIPasteboard.UTTypeBSTextDocument,
+            UIPasteboard.UTTypeAttributedString
+        ]) {
             return true
         }
         if allowsPasteImage && (pasteboard.hasImages || pasteboard.contains(pasteboardTypes: [
@@ -34,39 +37,39 @@ extension BSTextView {
     internal func _isPasteboardContainsValidValue() -> Bool {
         return _canPaste(from: UIPasteboard.general)
     }
-    
+
     /// Save current selected attributed text to pasteboard.
     internal func _copySelectedTextToPasteboard() {
+        let range = _selectedTextRange.asRange
+        guard range.location != NSNotFound,
+              range.location >= 0,
+              range.length > 0,
+              range.location + range.length <= _innerText.length else {
+            return
+        }
         if allowsCopyAttributedString {
-            let text: NSAttributedString = _innerText.attributedSubstring(from: _selectedTextRange.asRange)
+            let text = _innerText.attributedSubstring(from: range)
             if text.length > 0 {
                 UIPasteboard.general.bs_AttributedString = text
             }
         } else {
-            let string = _innerText._bs_plainText(for: _selectedTextRange.asRange)
+            let string = _innerText._bs_plainText(for: range)
             if (string?.utf16.count ?? 0) > 0 {
                 UIPasteboard.general.string = string
             }
         }
     }
-    
-    /// Update the text view state when pasteboard changed.
-    @objc
-    internal func _pasteboardChanged() {
-        if state.showingMenu {
-            if #available(iOS 16.0, *) {
-                // UIEditMenuInteraction refreshes menu items automatically.
-            } else {
-                UIMenuController.shared.update()
-            }
-        }
-    }
 
-    /// Applies a mutation directly to the backing attributed text as a delta undo/redo step
+    /// Update state when pasteboard changes (`UIEditMenuInteraction` refreshes automatically on demand).
+    @objc
+    internal func _pasteboardChanged() {}
+
+    /// Applies a mutation directly to the backing attributed text as a coalesced delta undo/redo step
     /// instead of resetting the entire undo history.
     public func performIncrementalEdit(selectedRange newSelection: NSRange? = nil, _ mutation: (NSMutableAttributedString) -> Void) {
-        _saveToUndoStack()
-        _resetRedoStack()
+        let beforeText = (_innerText.copy() as? NSAttributedString) ?? NSAttributedString()
+        let beforeSelection = _selectedTextRange.asRange
+        _undoCoordinator.sealCurrentGroup()
 
         state.selectedWithoutEdit = false
         state.deleteConfirm = false
@@ -78,7 +81,8 @@ extension BSTextView {
 
         mutation(_innerText)
         _invalidateIncrementalLayout()
-        _parseText()
+        _recordCoordinatorMutation(editedRange: nil, preserveUnscaledBaseline: false)
+        _parseText(dirtyRanges: nil)
 
         let targetSelection = newSelection ?? _selectedTextRange.asRange
         let safeLoc = max(0, min(targetSelection.location == NSNotFound ? _innerText.length : targetSelection.location, _innerText.length))
@@ -93,19 +97,46 @@ extension BSTextView {
         _inputDelegate?.textDidChange(self)
         _inputDelegate?.selectionDidChange(self)
 
+        _undoCoordinator.recordEdit(
+            kind: .programmatic,
+            beforeText: beforeText,
+            afterText: _innerText,
+            beforeSelectedRange: beforeSelection,
+            afterSelectedRange: _selectedTextRange.asRange
+        )
+
         _updateOuterProperties()
         _updateLayout()
         _updateSelectionView()
         if isFirstResponder {
             _scrollRangeToVisible(_selectedTextRange)
         }
-        _outerDelegate?.textViewDidChange?(self)
-        NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidChangeNotification), object: self)
-
-        _saveToUndoStack()
+        _notifyTextDidChange()
     }
-    
-    /// Whether the position is valid (not out of bounds).
+
+    internal func _notifyTextDidChange() {
+        _outerDelegate?.textViewDidChange?(self)
+        editorDelegate?.textEditorDidChange(self)
+        NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidChangeNotification), object: self)
+    }
+
+    internal func _notifySelectionDidChange() {
+        _outerDelegate?.textViewDidChangeSelection?(self)
+        editorDelegate?.textEditorDidChangeSelection(self)
+    }
+
+    @discardableResult
+    internal func _recordCoordinatorMutation(editedRange: NSRange?, preserveUnscaledBaseline: Bool) -> UInt64 {
+        let version = contentCoordinator.recordMutation(
+            attributedText: _innerText,
+            editedRange: editedRange,
+            preserveUnscaledBaseline: preserveUnscaledBaseline
+        )
+        contentCoordinator.updateMarkedTextRange(_markedTextRange?.asRange)
+        return version
+    }
+
+    /// Replace a validated range inside `_innerText` and shift `_selectedTextRange` accordingly.
     internal func _replace(_ range: TextRange, withText text: String, notifyToDelegate notify: Bool) {
         if notify {
             _inputDelegate?.textWillChange(self)
@@ -118,76 +149,66 @@ extension BSTextView {
         if notify {
             _inputDelegate?.textDidChange(self)
         }
-        
+
         if NSEqualRanges(range.asRange, _selectedTextRange.asRange) {
             if notify {
                 _inputDelegate?.selectionWillChange(self)
             }
-            var newRange = NSRange(location: 0, length: 0)
-            // fixbug 修复连续输入 Emoji 时出现的乱码的问题，原因：NSString 中 Emoji 表情的 length 等于2，而 Swift 中 Emoji 的 Count 等于1，_innerText 继承于 NSString，所以此处用 (text as NSString).length
-            // now use text.utf16.count replace (text as NSString).length
-            newRange.location = _selectedTextRange.start.offset + text.utf16.count
-            _selectedTextRange = TextRange(range: newRange)
+            var caretRange = NSRange(location: 0, length: 0)
+            caretRange.location = _selectedTextRange.start.offset + text.utf16.count
+            _selectedTextRange = _correctedTextRange(TextRange(range: caretRange)) ?? TextRange(range: NSRange(location: 0, length: 0))
             if notify {
                 _inputDelegate?.selectionDidChange(self)
             }
-        } else {
-            if range.asRange.length != text.utf16.count {
-                if notify {
-                    _inputDelegate?.selectionWillChange(self)
-                }
-                let unionRange: NSRange = NSIntersectionRange(_selectedTextRange.asRange, range.asRange)
-                if unionRange.length == 0 {
-                    // no intersection
-                    if range.end.offset <= _selectedTextRange.start.offset {
-                        let ofs = text.utf16.count - range.asRange.length
-                        var newRange = _selectedTextRange.asRange
-                        newRange.location += ofs
-                        _selectedTextRange = TextRange(range: newRange)
-                    }
-                } else if unionRange.length == _selectedTextRange.asRange.length {
-                    // target range contains selected range
-                    _selectedTextRange = TextRange(range: NSRange(location: range.start.offset + text.utf16.count, length: 0))
-                } else if range.start.offset >= _selectedTextRange.start.offset && range.end.offset <= _selectedTextRange.end.offset {
-                    // target range inside selected range
+        } else if range.asRange.length != text.utf16.count {
+            if notify {
+                _inputDelegate?.selectionWillChange(self)
+            }
+            let unionRange = NSIntersectionRange(_selectedTextRange.asRange, range.asRange)
+            if unionRange.length == 0 {
+                if range.end.offset <= _selectedTextRange.start.offset {
                     let ofs = text.utf16.count - range.asRange.length
-                    var newRange: NSRange = _selectedTextRange.asRange
-                    newRange.length += ofs
-                    _selectedTextRange = TextRange(range: newRange)
+                    var shifted = _selectedTextRange.asRange
+                    shifted.location += ofs
+                    _selectedTextRange = TextRange(range: shifted)
+                }
+            } else if unionRange.length == _selectedTextRange.asRange.length {
+                _selectedTextRange = TextRange(range: NSRange(location: range.start.offset + text.utf16.count, length: 0))
+            } else if range.start.offset >= _selectedTextRange.start.offset && range.end.offset <= _selectedTextRange.end.offset {
+                let ofs = text.utf16.count - range.asRange.length
+                var shifted = _selectedTextRange.asRange
+                shifted.length += ofs
+                _selectedTextRange = TextRange(range: shifted)
+            } else {
+                var shifted = _selectedTextRange.asRange
+                if range.start.offset < _selectedTextRange.start.offset {
+                    shifted.location = range.start.offset + text.utf16.count
+                    shifted.length -= unionRange.length
                 } else {
-                    // interleaving
-                    if range.start.offset < _selectedTextRange.start.offset {
-                        var newRange: NSRange = _selectedTextRange.asRange
-                        newRange.location = range.start.offset + text.utf16.count
-                        newRange.length -= unionRange.length
-                        _selectedTextRange = TextRange(range: newRange)
-                    } else {
-                        var newRange: NSRange = _selectedTextRange.asRange
-                        newRange.length -= unionRange.length
-                        _selectedTextRange = TextRange(range: newRange)
-                    }
+                    shifted.length -= unionRange.length
                 }
-                _selectedTextRange = _correctedTextRange(_selectedTextRange)!
-                if notify {
-                    _inputDelegate?.selectionDidChange(self)
-                }
+                _selectedTextRange = TextRange(range: shifted)
+            }
+            _selectedTextRange = _correctedTextRange(_selectedTextRange) ?? TextRange(range: NSRange(location: 0, length: 0))
+            if notify {
+                _inputDelegate?.selectionDidChange(self)
             }
         }
     }
-    
+
     /// Save current typing attributes to the attributes holder.
     internal func _updateAttributesHolder() {
         if _innerText.length > 0 {
-            let index: Int = _selectedTextRange.end.offset == 0 ? 0 : _selectedTextRange.end.offset - 1
+            let index = _selectedTextRange.end.offset == 0 ? 0 : min(_selectedTextRange.end.offset - 1, _innerText.length - 1)
             let attributes = _innerText._bs_attributes(at: index) ?? [:]
-            
+
             _typingAttributesHolder._bs_setAllAttributes(attributes)
             _typingAttributesHolder._bs_removeDiscontinuousAttributes(in: NSRange(location: 0, length: _typingAttributesHolder.length))
             _typingAttributesHolder.removeAttribute(NSAttributedString.Key(rawValue: TextAttribute.textBorderAttributeName), range: NSRange(location: 0, length: _typingAttributesHolder.length))
             _typingAttributesHolder.removeAttribute(NSAttributedString.Key(rawValue: TextAttribute.textBackgroundBorderAttributeName), range: NSRange(location: 0, length: _typingAttributesHolder.length))
         }
     }
-    
+
     /// Update outer properties from current inner data.
     internal func _updateOuterProperties() {
         _updateAttributesHolder()
@@ -198,7 +219,7 @@ extension BSTextView {
         if style == nil {
             style = NSParagraphStyle.default
         }
-        
+
         var font: UIFont? = _innerText._bs_font
         if font == nil {
             font = _typingAttributesHolder._bs_font
@@ -206,7 +227,7 @@ extension BSTextView {
         if font == nil {
             font = BSTextView._defaultFont
         }
-        
+
         var color: UIColor? = _innerText._bs_color
         if color == nil {
             color = _typingAttributesHolder._bs_color
@@ -214,7 +235,7 @@ extension BSTextView {
         if color == nil {
             color = UIColor.black
         }
-        
+
         _setText(_innerText._bs_plainText(for: NSRange(location: 0, length: _innerText.length)))
         _setFont(font)
         _setTextColor(color)
@@ -223,39 +244,97 @@ extension BSTextView {
         _setTypingAttributes(_typingAttributesHolder._bs_attributes)
         _setAttributedText(_innerText)
     }
-    
-    /// Parse text with `textParser` and update the _selectedTextRange.
-    /// @return Whether changed (text or selection)
+
+    /// Active incremental parser (`incrementalParser` takes precedence over legacy `textParser`).
+    internal var _activeIncrementalParser: (any BSTextIncrementalParser)? {
+        return incrementalParser ?? _legacyParserAdapter
+    }
+
+    /// Builds dirty paragraph slices intersected by `dirtyRanges` (or full text when `nil`).
+    internal func _dirtyParagraphSlices(for dirtyRanges: [NSRange]?) -> [BSDirtyParagraphSlice] {
+        guard _innerText.length > 0 else { return [] }
+        let nsText = _innerText.string as NSString
+        let targetRanges: [NSRange]
+        if let dirtyRanges = dirtyRanges, !dirtyRanges.isEmpty {
+            var collected: [NSRange] = []
+            for raw in dirtyRanges {
+                let safeLoc = max(0, min(raw.location == NSNotFound ? 0 : raw.location, nsText.length))
+                let safeLen = max(0, min(raw.length, nsText.length - safeLoc))
+                let paraRanges = BSTextContentCoordinator.paragraphRanges(
+                    intersecting: NSRange(location: safeLoc, length: safeLen),
+                    in: nsText
+                )
+                for p in paraRanges where !collected.contains(p) {
+                    collected.append(p)
+                }
+            }
+            targetRanges = collected.sorted { $0.location < $1.location }
+        } else {
+            targetRanges = [NSRange(location: 0, length: nsText.length)]
+        }
+
+        return targetRanges.enumerated().compactMap { index, range in
+            guard range.location >= 0, range.length >= 0, range.location + range.length <= nsText.length else {
+                return nil
+            }
+            return BSDirtyParagraphSlice(
+                paragraphIndex: index,
+                paragraphRange: BSTextUTF16Range(range),
+                text: nsText.substring(with: range)
+            )
+        }
+    }
+
+    /// Parse dirty paragraphs when outside IME marked composition.
     @discardableResult
-    internal func _parseText() -> Bool {
+    internal func _parseText(dirtyRanges: [NSRange]? = nil) -> Bool {
+        // IME freeze rule: never invoke parser while marked text composition is active.
         if _markedTextRange != nil {
             return false
         }
-        if let textParser = textParser {
-            let oldTextRange = _selectedTextRange
-            var newRange = _selectedTextRange.asRange
-            
-            _inputDelegate?.textWillChange(self)
-            let textChanged = textParser.parseText(_innerText, selectedRange: &newRange)
-            _inputDelegate?.textDidChange(self)
-            if textChanged {
-                _invalidateIncrementalLayout()
-            }
-            
-            let newTextRange = _correctedTextRange(TextRange(range: newRange)) ?? _selectedTextRange
-            
-            if !(oldTextRange == newTextRange) {
-                _inputDelegate?.selectionWillChange(self)
-                _selectedTextRange = newTextRange
-                _inputDelegate?.selectionDidChange(self)
-            }
-            return textChanged
+        guard let parser = _activeIncrementalParser else {
+            return false
         }
-        return false
+        let version = contentCoordinator.documentVersion
+        guard contentCoordinator.isCurrentVersion(version) else {
+            return false
+        }
+        let slices = _dirtyParagraphSlices(for: dirtyRanges)
+        guard !slices.isEmpty else {
+            return false
+        }
+
+        let oldTextRange = _selectedTextRange
+        var newRange = _selectedTextRange.asRange
+
+        _inputDelegate?.textWillChange(self)
+        let textChanged = parser.parseDirtyParagraphs(
+            slices,
+            in: _innerText,
+            selectedRange: &newRange,
+            documentVersion: version
+        )
+        _inputDelegate?.textDidChange(self)
+
+        if textChanged {
+            _invalidateIncrementalLayout()
+            _recordCoordinatorMutation(editedRange: nil, preserveUnscaledBaseline: false)
+        }
+
+        let newTextRange = _correctedTextRange(TextRange(range: newRange)) ?? _selectedTextRange
+        if !(oldTextRange == newTextRange) {
+            _inputDelegate?.selectionWillChange(self)
+            _selectedTextRange = newTextRange
+            _inputDelegate?.selectionDidChange(self)
+        }
+        return textChanged
     }
-    
+
     /// Returns whether the text should be detected by the data detector.
     internal func _shouldDetectText() -> Bool {
+        if _markedTextRange != nil {
+            return false
+        }
         if _dataDetector == nil {
             return false
         }
@@ -270,83 +349,73 @@ extension BSTextView {
         }
         return true
     }
-    
-    /// Detect the data in text and add highlight to the data range.
-    /// @return Whether detected.
+
+    /// Detect data in text and add highlight attributes.
     internal func _detectText(_ text: NSMutableAttributedString?) -> Bool {
-        
-        guard let text = text, text.length > 0 else {
+        guard let text = text, text.length > 0, _shouldDetectText() else {
             return false
         }
-        if !_shouldDetectText() {
-            return false
-        }
-        
         var detected = false
-        _dataDetector?.enumerateMatches(in: text.string, options: [], range: NSRange(location: 0, length: text.length), using: { result, flags, stop in
-            switch result!.resultType {
+        _dataDetector?.enumerateMatches(in: text.string, options: [], range: NSRange(location: 0, length: text.length)) { result, _, _ in
+            guard let match = result else { return }
+            switch match.resultType {
             case .date, .address, .link, .phoneNumber:
                 detected = true
                 if self.highlightTextAttributes?.count ?? 0 > 0 {
                     let highlight = TextHighlight(attributes: self.highlightTextAttributes)
-                    text._bs_set(textHighlight: highlight, range: result!.range)
+                    text._bs_set(textHighlight: highlight, range: match.range)
                 }
                 if self.linkTextAttributes?.count ?? 0 > 0 {
                     for (key, obj) in self.linkTextAttributes! {
-                        text._bs_set(attribute: key, value: obj, range: result!.range)
+                        text._bs_set(attribute: key, value: obj, range: match.range)
                     }
                 }
             default:
                 break
             }
-        })
+        }
         return detected
     }
-    
-    /// Returns the `root` view controller (returns nil if not found).
-    /// Clear the undo and redo stack, and capture current state as baseline.
+
+    /// Clear the undo and redo stack and capture current state as baseline.
     internal func _resetUndoAndRedoStack() {
         _invalidateIncrementalLayout()
-        _undoManager.reset(baseline: _innerText, selectedRange: _selectedTextRange.asRange)
+        _undoCoordinator.reset(baseline: _innerText, selectedRange: _selectedTextRange.asRange)
         _lastTypeRange = _selectedTextRange.asRange
     }
-    
-    /// Clear the redo stack.
-    internal func _resetRedoStack() {
-        _undoManager.clearRedo()
-    }
-    
-    /// Capture current minimal delta to the undo stack.
+
+    /// Seal the active undo coalescing group.
     internal func _saveToUndoStack() {
         guard allowsUndoAndRedo else { return }
-        _undoManager.saveCheckpoint(currentText: _innerText, selectedRange: _selectedTextRange.asRange)
+        _undoCoordinator.sealCurrentGroup()
         _lastTypeRange = _selectedTextRange.asRange
     }
-    
+
     internal func _canUndo() -> Bool {
         guard allowsUndoAndRedo else { return false }
-        return _undoManager.canUndo(currentText: _innerText)
+        return _undoCoordinator.canUndo(currentText: _innerText)
     }
-    
+
     internal func _canRedo() -> Bool {
         guard allowsUndoAndRedo else { return false }
-        return _undoManager.canRedo()
+        return _undoCoordinator.canRedo()
     }
-    
+
     internal func _applyUndoOrRedo(text: NSAttributedString, selectedRange: NSRange) {
         state.insideUndoBlock = true
         defer { state.insideUndoBlock = false }
-        
+
         state.typingAttributesOnce = false
         state.selectedWithoutEdit = false
         state.deleteConfirm = false
         _endTouchTracking()
         _hideMenu()
-        
+
         _inputDelegate?.selectionWillChange(self)
         _inputDelegate?.textWillChange(self)
         _innerText = (text.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString(attributedString: text)
         _invalidateIncrementalLayout()
+        _recordCoordinatorMutation(editedRange: nil, preserveUnscaledBaseline: false)
         _setAttributedText((_innerText.copy() as? NSAttributedString) ?? _innerText)
         let targetRange = TextRange(range: selectedRange)
         _selectedTextRange = _correctedTextRange(targetRange) ?? TextRange(range: NSRange(location: 0, length: 0))
@@ -358,120 +427,32 @@ extension BSTextView {
         }
         _inputDelegate?.textDidChange(self)
         _inputDelegate?.selectionDidChange(self)
-        
+
         _updateOuterProperties()
         _updateLayout()
         _updateSelectionView()
         if isFirstResponder {
             _scrollRangeToVisible(_selectedTextRange)
         }
-        _outerDelegate?.textViewDidChange?(self)
-        NotificationCenter.default.post(name: NSNotification.Name(rawValue: BSTextView.textViewTextDidChangeNotification), object: self)
+        _notifyTextDidChange()
     }
-    
+
     internal func _undo() {
         guard _canUndo() else { return }
-        guard let result = _undoManager.undo(currentText: _innerText, currentSelectedRange: _selectedTextRange.asRange) else {
+        guard let result = _undoCoordinator.undo(currentText: _innerText, currentSelectedRange: _selectedTextRange.asRange) else {
             return
         }
         _applyUndoOrRedo(text: result.text, selectedRange: result.selectedRange)
     }
-    
+
     internal func _redo() {
         guard _canRedo() else { return }
-        guard let result = _undoManager.redo(currentText: _innerText, currentSelectedRange: _selectedTextRange.asRange) else {
+        guard let result = _undoCoordinator.redo(currentText: _innerText, currentSelectedRange: _selectedTextRange.asRange) else {
             return
         }
         _applyUndoOrRedo(text: result.text, selectedRange: result.selectedRange)
     }
-    
-    internal func _restoreFirstResponderAfterUndoAlert() {
-        if state.firstResponderBeforeUndoAlert {
-            perform(#selector(self.becomeFirstResponder), with: nil, afterDelay: 0)
-        }
-    }
-    
-    /// Show undo alert if it can undo or redo.
-    internal func _showUndoRedoAlert() {
-        state.firstResponderBeforeUndoAlert = isFirstResponder
-        let strings = _localizedUndoStrings()
-        let canUndo = _canUndo()
-        let canRedo = _canRedo()
-        
-        let ctrl: UIViewController? = _getRootViewController()
-        
-        if canUndo && canRedo {
-            
-            let alert = UIAlertController(title: strings[4], message: "", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: strings[3], style: .default, handler: { [weak self] action in
-                self?._undo()
-                self?._restoreFirstResponderAfterUndoAlert()
-            }))
-            alert.addAction(UIAlertAction(title: strings[2], style: .default, handler: { [weak self] action in
-                self?._redo()
-                self?._restoreFirstResponderAfterUndoAlert()
-            }))
-            alert.addAction(UIAlertAction(title: strings[0], style: .cancel, handler: { [weak self] action in
-                self?._restoreFirstResponderAfterUndoAlert()
-            }))
-            ctrl?.present(alert, animated: true)
-        } else if canUndo {
-            
-            let alert = UIAlertController(title: strings[4], message: "", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: strings[3], style: .default, handler: { [weak self] action in
-                self?._undo()
-                self?._restoreFirstResponderAfterUndoAlert()
-            }))
-            alert.addAction(UIAlertAction(title: strings[0], style: .cancel, handler: { [weak self] action in
-                self?._restoreFirstResponderAfterUndoAlert()
-            }))
-            ctrl?.present(alert, animated: true)
-        } else if canRedo {
-            let alert = UIAlertController(title: strings[2], message: "", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: strings[1], style: .default, handler: { [weak self] action in
-                self?._redo()
-                self?._restoreFirstResponderAfterUndoAlert()
-            }))
-            alert.addAction(UIAlertAction(title: strings[0], style: .cancel, handler: { [weak self] action in
-                self?._restoreFirstResponderAfterUndoAlert()
-            }))
-            ctrl?.present(alert, animated: true)
-        }
-    }
-    
-    static let localizedUndoStringsDic =
-        ["ar": ["إلغاء", "إعادة", "إعادة الكتابة", "تراجع", "تراجع عن الكتابة"], "ca": ["Cancel·lar", "Refer", "Refer l’escriptura", "Desfer", "Desfer l’escriptura"], "cs": ["Zrušit", "Opakovat akci", "Opakovat akci Psát", "Odvolat akci", "Odvolat akci Psát"], "da": ["Annuller", "Gentag", "Gentag Indtastning", "Fortryd", "Fortryd Indtastning"], "de": ["Abbrechen", "Wiederholen", "Eingabe wiederholen", "Widerrufen", "Eingabe widerrufen"], "el": ["Ακύρωση", "Επανάληψη", "Επανάληψη πληκτρολόγησης", "Αναίρεση", "Αναίρεση πληκτρολόγησης"], "en": ["Cancel", "Redo", "Redo Typing", "Undo", "Undo Typing"], "es": ["Cancelar", "Rehacer", "Rehacer escritura", "Deshacer", "Deshacer escritura"], "es_MX": ["Cancelar", "Rehacer", "Rehacer escritura", "Deshacer", "Deshacer escritura"], "fi": ["Kumoa", "Tee sittenkin", "Kirjoita sittenkin", "Peru", "Peru kirjoitus"], "fr": ["Annuler", "Rétablir", "Rétablir la saisie", "Annuler", "Annuler la saisie"], "he": ["ביטול", "חזור על הפעולה האחרונה", "חזור על הקלדה", "בטל", "בטל הקלדה"], "hr": ["Odustani", "Ponovi", "Ponovno upiši", "Poništi", "Poništi upisivanje"], "hu": ["Mégsem", "Ismétlés", "Gépelés ismétlése", "Visszavonás", "Gépelés visszavonása"], "id": ["Batalkan", "Ulang", "Ulang Pengetikan", "Kembalikan", "Batalkan Pengetikan"], "it": ["Annulla", "Ripristina originale", "Ripristina Inserimento", "Annulla", "Annulla Inserimento"], "ja": ["キャンセル", "やり直す", "やり直す - 入力", "取り消す", "取り消す - 入力"], "ko": ["취소", "실행 복귀", "입력 복귀", "실행 취소", "입력 실행 취소"], "ms": ["Batal", "Buat semula", "Ulang Penaipan", "Buat asal", "Buat asal Penaipan"], "nb": ["Avbryt", "Utfør likevel", "Utfør skriving likevel", "Angre", "Angre skriving"], "nl": ["Annuleer", "Opnieuw", "Opnieuw typen", "Herstel", "Herstel typen"], "pl": ["Anuluj", "Przywróć", "Przywróć Wpisz", "Cofnij", "Cofnij Wpisz"], "pt": ["Cancelar", "Refazer", "Refazer Digitação", "Desfazer", "Desfazer Digitação"], "pt_PT": ["Cancelar", "Refazer", "Refazer digitar", "Desfazer", "Desfazer digitar"], "ro": ["Renunță", "Refă", "Refă tastare", "Anulează", "Anulează tastare"], "ru": ["Отменить", "Повторить", "Повторить набор на клавиатуре", "Отменить", "Отменить набор на клавиатуре"], "sk": ["Zrušiť", "Obnoviť", "Obnoviť písanie", "Odvolať", "Odvolať písanie"], "sv": ["Avbryt", "Gör om", "Gör om skriven text", "Ångra", "Ångra skriven text"], "th": ["ยกเลิก", "ทำกลับมาใหม่", "ป้อนกลับมาใหม่", "เลิกทำ", "เลิกป้อน"], "tr": ["Vazgeç", "Yinele", "Yazmayı Yinele", "Geri Al", "Yazmayı Geri Al"], "uk": ["Скасувати", "Повторити", "Повторити введення", "Відмінити", "Відмінити введення"], "vi": ["Hủy", "Làm lại", "Làm lại thao tác Nhập", "Hoàn tác", "Hoàn tác thao tác Nhập"], "zh": ["取消", "重做", "重做键入", "撤销", "撤销键入"], "zh_CN": ["取消", "重做", "重做键入", "撤销", "撤销键入"], "zh_HK": ["取消", "重做", "重做輸入", "還原", "還原輸入"], "zh_TW": ["取消", "重做", "重做輸入", "還原", "還原輸入"]]
-    
-    static let localizedUndoStrings: [String] = {
-        var strings: [String] = []
-        
-        var preferred = Bundle.main.preferredLocalizations.first ?? ""
-        if preferred == "" {
-            preferred = "English"
-        }
-        var canonical = NSLocale.canonicalLocaleIdentifier(from: preferred)
-        if canonical == "" {
-            canonical = "en"
-        }
-        strings = localizedUndoStringsDic[canonical] ?? []
-        if strings.count == 0 && ((canonical as NSString).range(of: "_").location != NSNotFound) {
-            
-            if let prefix = canonical.components(separatedBy: "_").first, prefix != "" {
-                strings = localizedUndoStringsDic[prefix] ?? []
-            }
-        }
-        if strings.count == 0 {
-            strings = localizedUndoStringsDic["en"] ?? []
-        }
-        
-        return strings
-    }()
-    
-    internal func _localizedUndoStrings() -> [String] {
-        return BSTextView.localizedUndoStrings
-    }
-    
+
     /// Returns the default font for text view (same as CoreText).
     internal static let _defaultFont = UIFont.systemFont(ofSize: 12)
-    
 }

@@ -641,7 +641,6 @@ private func TextDrawBlockBorder(_ layout: TextLayout, context: CGContext, size:
     context.translateBy(x: point.x, y: point.y)
     let isVertical = layout.container.isVerticalForm
     let verticalOffset: CGFloat = isVertical ? (size.width - layout.container.size.width) : 0
-    let resolvedTraits = UITraitCollection.current
     let lines = layout.lines
     
     var l = 0, lMax = lines.count
@@ -726,7 +725,6 @@ private func TextDrawBorder(_ layout: TextLayout, context: CGContext, size: CGSi
     context.translateBy(x: point.x, y: point.y)
     let isVertical = layout.container.isVerticalForm
     let verticalOffset: CGFloat = isVertical ? (size.width - layout.container.size.width) : 0
-    let resolvedTraits = UITraitCollection.current
     let lines = layout.lines
     let borderKey = (type == TextBorderType.normal ? TextAttribute.textBorderAttributeName : TextAttribute.textBackgroundBorderAttributeName)
     var needJumpRun = false

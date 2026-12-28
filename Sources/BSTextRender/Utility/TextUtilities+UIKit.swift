@@ -8,6 +8,7 @@
 
 import BSTextCore
 import UIKit
+import os
 import os.lock
 
 public class TextUtilities: NSObject {
@@ -279,28 +280,11 @@ public class TextUtilities: NSObject {
 
     // MARK: - Display Scale & Screen Metrics
 
-    private final class ScreenScaleStore: @unchecked Sendable {
-        static let shared = ScreenScaleStore()
-        private let lock = NSLock()
-        private var scale: CGFloat = 0
-
-        func get() -> CGFloat {
-            lock.lock()
-            let current = scale
-            lock.unlock()
-            return current
-        }
-
-        func set(_ newScale: CGFloat) {
-            guard newScale > 0 else { return }
-            lock.lock()
-            scale = newScale
-            lock.unlock()
-        }
-    }
+    private static let cachedScreenScale = OSAllocatedUnfairLock<CGFloat>(initialState: 0)
 
     @objc public static func updateCachedScreenScale(_ scale: CGFloat) {
-        ScreenScaleStore.shared.set(scale)
+        guard scale > 0 else { return }
+        cachedScreenScale.withLock { $0 = scale }
     }
 
     /// Resolves the effective display scale for a specific view, falling back to `textScreenScale`.
@@ -326,11 +310,11 @@ public class TextUtilities: NSObject {
                 return TextUtilities.keyWindowForScene?.screen.scale ?? 0
             }
             if mainScale > 0 {
-                ScreenScaleStore.shared.set(mainScale)
+                cachedScreenScale.withLock { $0 = mainScale }
                 return mainScale
             }
         }
-        let cached = ScreenScaleStore.shared.get()
+        let cached = cachedScreenScale.withLock { $0 }
         return cached > 0 ? cached : 1
     }
 

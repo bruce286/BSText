@@ -168,11 +168,6 @@ public enum BSTextAttachment {
     }
 }
 
-private final class UncheckedAsyncImageViewBox: @unchecked Sendable {
-    weak var view: BSTextAsyncImageView?
-    init(_ view: BSTextAsyncImageView) { self.view = view }
-}
-
 /// Lightweight host image view with generation token cancellation for async attachments.
 public final class BSTextAsyncImageView: UIImageView {
     private var loadGeneration: UInt64 = 0
@@ -187,10 +182,9 @@ public final class BSTextAsyncImageView: UIImageView {
         currentURL = url
 
         let scale = TextUtilities.textScreenScale
-        let hostBox = UncheckedAsyncImageViewBox(self)
-        currentTask = loader.loadImage(from: url, scale: scale) { result in
-            let commitOnMain: @MainActor @Sendable () -> Void = {
-                guard let host = hostBox.view, host.loadGeneration == generation else { return }
+        currentTask = loader.loadImage(from: url, scale: scale) { [weak self] result in
+            let commitOnMain: @MainActor @Sendable () -> Void = { [weak self] in
+                guard let host = self, host.loadGeneration == generation else { return }
                 host.currentTask = nil
                 if case .success(let loaded) = result {
                     host.image = loaded.image

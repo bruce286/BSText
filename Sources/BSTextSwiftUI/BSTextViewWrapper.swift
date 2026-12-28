@@ -26,6 +26,7 @@ public struct BSTextViewWrapper: UIViewRepresentable {
     private var isScrollEnabled: Bool = true
     private var parser: BSTextParsing?
     private var onTextChange: ((String) -> Void)?
+    private var onAction: ((BSHighlightAction, BSHighlightContext) -> Void)?
 
     public init(
         attributedText: NSAttributedString? = nil,
@@ -153,6 +154,7 @@ public struct BSTextViewWrapper: UIViewRepresentable {
         } else if textView.textParser is BSTextParserBridge {
             textView.textParser = nil
         }
+        textView.onAction = onAction
 
         guard !coordinator.isUpdatingFromUIKit else { return }
         if !force && textView.markedTextRange != nil { return }
@@ -280,6 +282,12 @@ public extension BSTextViewWrapper {
     func onTextChange(_ action: @escaping (String) -> Void) -> BSTextViewWrapper {
         var copy = self
         copy.onTextChange = action
+        return copy
+    }
+
+    func onAction(_ action: @escaping (BSHighlightAction, BSHighlightContext) -> Void) -> BSTextViewWrapper {
+        var copy = self
+        copy.onAction = action
         return copy
     }
 }

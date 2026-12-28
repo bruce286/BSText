@@ -8,6 +8,7 @@
 
 import BSTextCore
 import UIKit
+import os
 
 
 @inline(__always) package func textClipCGSize(_ size: CGSize) -> CGSize {
@@ -55,345 +56,311 @@ import UIKit
  │                             │
  └─────────────────────────────┘
  */
-public class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
-    
+public final class TextContainer: NSObject, NSCoding, NSCopying, NSSecureCoding, Sendable {
+
+    private struct Storage {
+        var size = CGSize.zero
+        var insets = UIEdgeInsets.zero
+        var path: UIBezierPath?
+        var exclusionPaths: [UIBezierPath]?
+        var pathLineWidth: CGFloat = 0
+        var pathFillEvenOdd = true
+        var isVerticalForm = false
+        var maximumNumberOfRows: Int = 0
+        var truncationType = TextTruncationType.none
+        var truncationToken: NSAttributedString?
+        var linePositionModifier: TextLinePositionModifier?
+        var readonly = false
+    }
+
+    private let storage = OSAllocatedUnfairLock<Storage>(uncheckedState: Storage())
+
     /**
      The max text container size in layout.
      */
     @objc public static let textContainerMaxSize = CGSize(width: 0x100000, height: 0x100000)
-    
-    private var _size = CGSize.zero
+
     /// The constrained size. (if the size is larger than TextContainerMaxSize, it will be clipped)
     @objc public var size: CGSize {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                if s.path == nil {
+                    s.size = textClipCGSize(newValue)
+                }
             }
-            lock.lock()
-            if _path == nil {
-                _size = textClipCGSize(newValue)
-            }
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let s = _size
-            lock.unlock()
-            return s
+            storage.withLockUnchecked { $0.size }
         }
     }
-    
-    private var _insets = UIEdgeInsets.zero
+
     /// The insets for constrained size. The inset value should not be negative. Default is UIEdgeInsetsZero.
     @objc public var insets: UIEdgeInsets {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                if s.path == nil {
+                    var i = newValue
+                    if i.top < 0 { i.top = 0 }
+                    if i.left < 0 { i.left = 0 }
+                    if i.bottom < 0 { i.bottom = 0 }
+                    if i.right < 0 { i.right = 0 }
+                    s.insets = i
+                }
             }
-            lock.lock()
-            if _path == nil {
-                var i = newValue
-                if i.top < 0 { i.top = 0 }
-                if i.left < 0 { i.left = 0 }
-                if i.bottom < 0 { i.bottom = 0 }
-                if i.right < 0 { i.right = 0 }
-                _insets = i
-            }
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let i = _insets
-            lock.unlock()
-            return i
+            storage.withLockUnchecked { $0.insets }
         }
     }
-    
-    private var _path: UIBezierPath?
+
     /// Custom constrained path. Set this property to ignore `size` and `insets`. Default is nil.
     @objc public var path: UIBezierPath? {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                s.path = newValue?.copy() as? UIBezierPath
+                if let p = s.path {
+                    let bounds = p.bounds
+                    var size = bounds.size
+                    var insets = UIEdgeInsets.zero
+                    if bounds.origin.x < 0 { size.width += bounds.origin.x }
+                    if bounds.origin.x > 0 { insets.left = bounds.origin.x }
+                    if bounds.origin.y < 0 { size.height += bounds.origin.y }
+                    if bounds.origin.y > 0 { insets.top = bounds.origin.y }
+                    s.size = size
+                    s.insets = insets
+                }
             }
-            lock.lock()
-            _path = newValue?.copy() as? UIBezierPath;
-            if (_path != nil) {
-                let bounds = _path!.bounds;
-                var size = bounds.size;
-                var insets = UIEdgeInsets.zero;
-                if (bounds.origin.x < 0) { size.width += bounds.origin.x; }
-                if (bounds.origin.x > 0) { insets.left = bounds.origin.x; }
-                if (bounds.origin.y < 0) { size.height += bounds.origin.y; }
-                if (bounds.origin.y > 0) { insets.top = bounds.origin.y; }
-                _size = size;
-                _insets = insets;
-            }
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let p = _path
-            lock.unlock()
-            return p
+            storage.withLockUnchecked { $0.path }
         }
     }
-    
-    private var _exclusionPaths: [UIBezierPath]?
+
     /// An array of `UIBezierPath` for path exclusion. Default is nil.
     @objc public var exclusionPaths: [UIBezierPath]? {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                s.exclusionPaths = newValue
             }
-            lock.lock()
-            _exclusionPaths = newValue
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let p = _exclusionPaths
-            lock.unlock()
-            return p
+            storage.withLockUnchecked { $0.exclusionPaths }
         }
     }
-    
-    private var _pathLineWidth: CGFloat = 0
+
     /// Path line width. Default is 0;
     @objc public var pathLineWidth: CGFloat {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                s.pathLineWidth = newValue
             }
-            lock.lock()
-            _pathLineWidth = newValue
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let p = _pathLineWidth
-            lock.unlock()
-            return p
+            storage.withLockUnchecked { $0.pathLineWidth }
         }
     }
-    
-    private var _pathFillEvenOdd = true
+
     /// YES:(PathFillEvenOdd) Text is filled in the area that would be painted if the path were given to CGContextEOFillPath.
     /// NO: (PathFillWindingNumber) Text is fill in the area that would be painted if the path were given to CGContextFillPath.
     /// Default is YES;
     @objc public var pathFillEvenOdd: Bool {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                s.pathFillEvenOdd = newValue
             }
-            lock.lock()
-            _pathFillEvenOdd = newValue
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let p = _pathFillEvenOdd
-            lock.unlock()
-            return p
+            storage.withLockUnchecked { $0.pathFillEvenOdd }
         }
     }
-    
-    private var _isVerticalForm = false
+
     /// Whether the text is vertical form (may used for CJK text layout). Default is NO.
     @objc public var isVerticalForm: Bool {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                s.isVerticalForm = newValue
             }
-            lock.lock()
-            _isVerticalForm = newValue
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let v = _isVerticalForm
-            lock.unlock()
-            return v
+            storage.withLockUnchecked { $0.isVerticalForm }
         }
     }
-    
-    private var _maximumNumberOfRows: Int = 0
+
     /// Maximum number of rows, 0 means no limit. Default is 0.
     @objc public var maximumNumberOfRows: Int {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                s.maximumNumberOfRows = newValue
             }
-            lock.lock()
-            _maximumNumberOfRows = newValue
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let m = _maximumNumberOfRows
-            lock.unlock()
-            return m
+            storage.withLockUnchecked { $0.maximumNumberOfRows }
         }
     }
-    
-    private var _truncationType = TextTruncationType.none
+
     /// The line truncation type, default is none.
     @objc public var truncationType: TextTruncationType {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                s.truncationType = newValue
             }
-            lock.lock()
-            _truncationType = newValue
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let t = _truncationType
-            lock.unlock()
-            return t
+            storage.withLockUnchecked { $0.truncationType }
         }
     }
-    
-    private var _truncationToken: NSAttributedString?
+
     /// The truncation token. If nil, the layout will use "…" instead. Default is nil.
     @objc public var truncationToken: NSAttributedString? {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                s.truncationToken = newValue?.copy() as? NSAttributedString
             }
-            lock.lock()
-            _truncationToken = newValue?.copy() as? NSAttributedString
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let t = _truncationToken
-            lock.unlock()
-            return t
+            storage.withLockUnchecked { $0.truncationToken }
         }
     }
-    
-    private var _linePositionModifier: TextLinePositionModifier?
+
     /// This modifier is applied to the lines before the layout is completed,
     /// give you a chance to modify the line position. Default is nil.
     @objc public var linePositionModifier: TextLinePositionModifier? {
         set {
-            if readonly {
-                fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+            storage.withLockUnchecked { s in
+                if s.readonly {
+                    fatalError("Cannot change the property of the 'container' in 'TextLayout'.")
+                }
+                s.linePositionModifier = newValue?.copy() as? TextLinePositionModifier
             }
-            lock.lock()
-            _linePositionModifier = newValue?.copy() as? TextLinePositionModifier
-            lock.unlock()
         }
         get {
-            lock.lock()
-            let l = _linePositionModifier
-            lock.unlock()
-            return l
+            storage.withLockUnchecked { $0.linePositionModifier }
         }
     }
-    
-    
-    private var _readonly = false
+
     ///< used only in TextLayout.implementation
     package var readonly: Bool {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _readonly
-        }
-        set {
-            lock.lock()
-            _readonly = newValue
-            lock.unlock()
-        }
+        get { storage.withLockUnchecked { $0.readonly } }
+        set { storage.withLockUnchecked { $0.readonly = newValue } }
     }
-    internal let lock = NSLock()
 
-    
     /// Creates a container with the specified size. @param size The size.
     @objc(containerWithSize:)
     public class func container(with size: CGSize) -> TextContainer {
         return container(with: size, insets: UIEdgeInsets.zero)
     }
-    
+
     /// Creates a container with the specified size and insets. @param size The size. @param insets The text insets.
     @objc(containerWithSize:insets:)
     public class func container(with size: CGSize, insets: UIEdgeInsets) -> TextContainer {
-        let one = TextContainer.init()
+        let one = TextContainer()
         one.size = textClipCGSize(size)
         one.insets = insets
         return one
     }
-    
+
     /// Creates a container with the specified path. @param path The path.
     @objc(containerWithPath:)
     public class func container(with path: UIBezierPath?) -> TextContainer {
-        let one = TextContainer.init()
+        let one = TextContainer()
         one.path = path
         return one
     }
-    
+
     // MARK: - NSCopying
     public func copy(with zone: NSZone? = nil) -> Any {
-        let one = TextContainer.init()
-        lock.lock()
-        one._size = _size
-        one._insets = _insets
-        one._path = _path?.copy() as? UIBezierPath
-        one._exclusionPaths = _exclusionPaths?.compactMap { $0.copy() as? UIBezierPath }
-        one._pathFillEvenOdd = _pathFillEvenOdd
-        one._pathLineWidth = _pathLineWidth
-        one._isVerticalForm = _isVerticalForm
-        one._maximumNumberOfRows = _maximumNumberOfRows
-        one._truncationType = _truncationType
-        one._truncationToken = _truncationToken?.copy() as? NSAttributedString
-        one._linePositionModifier = _linePositionModifier?.copy(with: zone) as? TextLinePositionModifier
-        lock.unlock()
+        let snapshot = storage.withLockUnchecked { s in
+            Storage(
+                size: s.size,
+                insets: s.insets,
+                path: s.path?.copy() as? UIBezierPath,
+                exclusionPaths: s.exclusionPaths?.compactMap { $0.copy() as? UIBezierPath },
+                pathLineWidth: s.pathLineWidth,
+                pathFillEvenOdd: s.pathFillEvenOdd,
+                isVerticalForm: s.isVerticalForm,
+                maximumNumberOfRows: s.maximumNumberOfRows,
+                truncationType: s.truncationType,
+                truncationToken: s.truncationToken?.copy() as? NSAttributedString,
+                linePositionModifier: s.linePositionModifier?.copy(with: zone) as? TextLinePositionModifier,
+                readonly: false
+            )
+        }
+        let one = TextContainer()
+        one.storage.withLockUnchecked { $0 = snapshot }
         return one
     }
-    
+
     override public func mutableCopy() -> Any {
         return self.copy()
     }
-    
+
     // MARK: - NSCoding
     @objc public func encode(with aCoder: NSCoder) {
-        lock.lock()
-        defer { lock.unlock() }
-        aCoder.encode(_size, forKey: "size")
-        aCoder.encode(_insets, forKey: "insets")
-        aCoder.encode(_path, forKey: "path")
-        aCoder.encode(_exclusionPaths, forKey: "exclusionPaths")
-        aCoder.encode(_pathFillEvenOdd, forKey: "pathFillEvenOdd")
-        aCoder.encode(Float(_pathLineWidth), forKey: "pathLineWidth")
-        aCoder.encode(_isVerticalForm, forKey: "isVerticalForm")
-        aCoder.encode(_maximumNumberOfRows, forKey: "maximumNumberOfRows")
-        aCoder.encode(_truncationType.rawValue, forKey: "truncationType")
-        aCoder.encode(_truncationToken, forKey: "truncationToken")
-        if (_linePositionModifier?.responds(to: #selector(self.encode(with:))) ?? false) {
-            aCoder.encode(_linePositionModifier, forKey: "linePositionModifier")
+        let s = storage.withLockUnchecked { $0 }
+        aCoder.encode(s.size, forKey: "size")
+        aCoder.encode(s.insets, forKey: "insets")
+        aCoder.encode(s.path, forKey: "path")
+        aCoder.encode(s.exclusionPaths, forKey: "exclusionPaths")
+        aCoder.encode(Float(s.pathLineWidth), forKey: "pathLineWidth")
+        aCoder.encode(s.pathFillEvenOdd, forKey: "pathFillEvenOdd")
+        aCoder.encode(s.isVerticalForm, forKey: "isVerticalForm")
+        aCoder.encode(s.maximumNumberOfRows, forKey: "maximumNumberOfRows")
+        aCoder.encode(s.truncationType.rawValue, forKey: "truncationType")
+        aCoder.encode(s.truncationToken, forKey: "truncationToken")
+        if s.linePositionModifier?.responds(to: #selector(self.encode(with:))) ?? false {
+            aCoder.encode(s.linePositionModifier, forKey: "linePositionModifier")
         }
     }
-    
+
     required convenience public init?(coder aDecoder: NSCoder) {
         self.init()
-        _size = aDecoder.decodeCGSize(forKey: "size")
-        _insets = aDecoder.decodeUIEdgeInsets(forKey: "insets")
-        _path = aDecoder.decodeObject(of: UIBezierPath.self, forKey: "path")
-        _exclusionPaths = aDecoder.decodeObject(of: [NSArray.self, UIBezierPath.self], forKey: "exclusionPaths") as? [UIBezierPath]
-        _pathFillEvenOdd = aDecoder.decodeBool(forKey: "pathFillEvenOdd")
-        _pathLineWidth = CGFloat(aDecoder.decodeFloat(forKey: "pathLineWidth"))
-        _isVerticalForm = aDecoder.decodeBool(forKey: "isVerticalForm")
-        _maximumNumberOfRows = aDecoder.decodeInteger(forKey: "maximumNumberOfRows")
-        _truncationType = TextTruncationType(rawValue: aDecoder.decodeInteger(forKey: "truncationType")) ?? .none
-        _truncationToken = aDecoder.decodeObject(of: BSTextCoreArchiverRegistry.allowedClassesSnapshot(), forKey: "truncationToken") as? NSAttributedString
+        var s = Storage()
+        s.size = aDecoder.decodeCGSize(forKey: "size")
+        s.insets = aDecoder.decodeUIEdgeInsets(forKey: "insets")
+        s.path = aDecoder.decodeObject(of: UIBezierPath.self, forKey: "path")
+        s.exclusionPaths = aDecoder.decodeObject(of: [NSArray.self, UIBezierPath.self], forKey: "exclusionPaths") as? [UIBezierPath]
+        s.pathFillEvenOdd = aDecoder.decodeBool(forKey: "pathFillEvenOdd")
+        s.pathLineWidth = CGFloat(aDecoder.decodeFloat(forKey: "pathLineWidth"))
+        s.isVerticalForm = aDecoder.decodeBool(forKey: "isVerticalForm")
+        s.maximumNumberOfRows = aDecoder.decodeInteger(forKey: "maximumNumberOfRows")
+        s.truncationType = TextTruncationType(rawValue: aDecoder.decodeInteger(forKey: "truncationType")) ?? .none
+        s.truncationToken = aDecoder.decodeObject(of: BSTextCoreArchiverRegistry.allowedClassesSnapshot(), forKey: "truncationToken") as? NSAttributedString
         if aDecoder.requiresSecureCoding {
-            _linePositionModifier = aDecoder.decodeObject(of: BSTextCoreArchiverRegistry.allowedClassesSnapshot(), forKey: "linePositionModifier") as? TextLinePositionModifier
+            s.linePositionModifier = aDecoder.decodeObject(of: BSTextCoreArchiverRegistry.allowedClassesSnapshot(), forKey: "linePositionModifier") as? TextLinePositionModifier
         } else {
-            _linePositionModifier = aDecoder.decodeObject(forKey: "linePositionModifier") as? TextLinePositionModifier
+            s.linePositionModifier = aDecoder.decodeObject(forKey: "linePositionModifier") as? TextLinePositionModifier
         }
+        storage.withLockUnchecked { $0 = s }
     }
     
     // MARK: - NSSecureCoding

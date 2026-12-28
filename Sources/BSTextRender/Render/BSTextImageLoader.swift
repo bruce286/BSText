@@ -8,25 +8,25 @@
 import BSTextCore
 import UIKit
 import ImageIO
-import os.lock
+import os
 
 /// Handle returned by `BSTextImageLoader` so in-flight loads can be cancelled on cell reuse.
 public protocol BSTextImageLoadCancellable: AnyObject, Sendable {
     func cancel()
 }
 
-private final class URLSessionLoadTask: BSTextImageLoadCancellable, @unchecked Sendable {
-    private let task: URLSessionDataTask
+private final class URLSessionLoadTask: BSTextImageLoadCancellable, Sendable {
+    private let task: OSAllocatedUnfairLock<URLSessionDataTask>
     init(_ task: URLSessionDataTask) {
-        self.task = task
+        self.task = OSAllocatedUnfairLock(uncheckedState: task)
     }
     func cancel() {
-        task.cancel()
+        task.withLockUnchecked { $0 }.cancel()
     }
 }
 
 /// Result delivered by a `BSTextImageLoader` implementation.
-public struct BSTextLoadedImage: @unchecked Sendable {
+public struct BSTextLoadedImage: Sendable {
     public let image: UIImage
     public let isAnimated: Bool
     public let rawData: Data?
@@ -91,90 +91,76 @@ private final class AnimatedPasteboardEntry {
     }
 }
 
-private final class CoalescedImageLoadHandle: BSTextImageLoadCancellable, @unchecked Sendable {
+private final class CoalescedImageLoadHandle: BSTextImageLoadCancellable, Sendable {
     private let onCancel: @Sendable () -> Void
-    private let lock = NSLock()
-    private var cancelled = false
+    private let cancelled = OSAllocatedUnfairLock<Bool>(initialState: false)
 
     init(onCancel: @escaping @Sendable () -> Void) {
         self.onCancel = onCancel
     }
 
     func cancel() {
-        lock.lock()
-        guard !cancelled else {
-            lock.unlock()
-            return
+        let shouldCancel = cancelled.withLock { state -> Bool in
+            guard !state else { return false }
+            state = true
+            return true
         }
-        cancelled = true
-        lock.unlock()
-        onCancel()
+        if shouldCancel {
+            onCancel()
+        }
     }
 }
 
 /// Default zero-dependency image loader backed by ImageIO, URLSession, and a bounded NSCache.
-public final class BSTextDefaultImageLoader: BSTextImageLoader, @unchecked Sendable {
+public final class BSTextDefaultImageLoader: BSTextImageLoader, Sendable {
     public static let shared = BSTextDefaultImageLoader()
 
-    private let configLock = NSLock()
-    private var _maxAnimatedFrames: Int = 60
-    private var _maxAnimatedPixelSize: Int = 1024
+    private struct Config: Sendable {
+        var maxAnimatedFrames: Int = 60
+        var maxAnimatedPixelSize: Int = 1024
+    }
+
+    private let config = OSAllocatedUnfairLock<Config>(initialState: Config())
 
     /// Upper bound on decoded animation frames per image to avoid excessive memory growth.
     public var maxAnimatedFrames: Int {
-        get {
-            configLock.lock()
-            let value = _maxAnimatedFrames
-            configLock.unlock()
-            return value
-        }
-        set {
-            configLock.lock()
-            _maxAnimatedFrames = newValue
-            configLock.unlock()
-        }
+        get { config.withLock { $0.maxAnimatedFrames } }
+        set { config.withLock { $0.maxAnimatedFrames = newValue } }
     }
 
     /// Upper bound on the largest pixel dimension when decoding animated image frames.
     public var maxAnimatedPixelSize: Int {
-        get {
-            configLock.lock()
-            let value = _maxAnimatedPixelSize
-            configLock.unlock()
-            return value
-        }
-        set {
-            configLock.lock()
-            _maxAnimatedPixelSize = max(1, newValue)
-            configLock.unlock()
-        }
+        get { config.withLock { $0.maxAnimatedPixelSize } }
+        set { config.withLock { $0.maxAnimatedPixelSize = max(1, newValue) } }
     }
 
-    private let cache = NSCache<NSString, UIImage>()
-    private let pasteboardLock = NSLock()
-    private let animatedPasteboardTable = NSMapTable<UIImage, AnimatedPasteboardEntry>.weakToStrongObjects()
-    private let inFlightLock = NSLock()
-    private var inFlightTasks: [String: (task: URLSessionDataTask, callbacks: [UUID: @Sendable (Result<BSTextLoadedImage, Error>) -> Void])] = [:]
-    private let session: URLSession
+    private let cache: OSAllocatedUnfairLock<NSCache<NSString, UIImage>>
+    private let animatedPasteboardTable = OSAllocatedUnfairLock<NSMapTable<UIImage, AnimatedPasteboardEntry>>(
+        uncheckedState: NSMapTable<UIImage, AnimatedPasteboardEntry>.weakToStrongObjects()
+    )
+    private let inFlightTasks = OSAllocatedUnfairLock<[String: (task: URLSessionDataTask, callbacks: [UUID: @Sendable (Result<BSTextLoadedImage, Error>) -> Void])]>(
+        uncheckedState: [:]
+    )
+    private let session: OSAllocatedUnfairLock<URLSession>
 
     public init(
         session: URLSession = .shared,
         memoryCostLimit: Int = 32 * 1024 * 1024,
         countLimit: Int = 200
     ) {
-        self.session = session
-        self.cache.totalCostLimit = memoryCostLimit
-        self.cache.countLimit = countLimit
+        let imageCache = NSCache<NSString, UIImage>()
+        imageCache.totalCostLimit = memoryCostLimit
+        imageCache.countLimit = countLimit
+        self.cache = OSAllocatedUnfairLock(uncheckedState: imageCache)
+        self.session = OSAllocatedUnfairLock(uncheckedState: session)
     }
 
     public func clearMemoryCache() {
-        cache.removeAllObjects()
+        cache.withLockUnchecked { $0.removeAllObjects() }
     }
 
     public func animatedImagePasteboardData(for image: UIImage) -> (data: Data, pasteboardType: String)? {
-        pasteboardLock.lock()
-        let entry = animatedPasteboardTable.object(forKey: image)
-        pasteboardLock.unlock()
+        let entry = animatedPasteboardTable.withLockUnchecked { $0.object(forKey: image) }
         guard let entry = entry else { return nil }
         return (data: entry.data, pasteboardType: entry.pasteboardType)
     }
@@ -285,9 +271,8 @@ public final class BSTextDefaultImageLoader: BSTextImageLoader, @unchecked Senda
         }
         let animated = UIImage.animatedImage(with: frames, duration: max(totalDuration, 0.1)) ?? first
         let uti = Self.pasteboardType(for: source)
-        pasteboardLock.lock()
-        animatedPasteboardTable.setObject(AnimatedPasteboardEntry(data: data, pasteboardType: uti), forKey: animated)
-        pasteboardLock.unlock()
+        let entry = AnimatedPasteboardEntry(data: data, pasteboardType: uti)
+        animatedPasteboardTable.withLockUnchecked { $0.setObject(entry, forKey: animated) }
         return BSTextLoadedImage(image: animated, isAnimated: true, rawData: data)
     }
 
@@ -298,31 +283,34 @@ public final class BSTextDefaultImageLoader: BSTextImageLoader, @unchecked Senda
         completion: @escaping @Sendable (Result<BSTextLoadedImage, Error>) -> Void
     ) -> BSTextImageLoadCancellable? {
         let key = Self.cacheKey(for: url, scale: scale)
-        if let cached = cache.object(forKey: key as NSString) {
+        if let cached = cache.withLockUnchecked({ $0.object(forKey: key as NSString) }) {
             let isAnim = isAnimatedImage(cached)
             completion(.success(BSTextLoadedImage(image: cached, isAnimated: isAnim, rawData: nil)))
             return nil
         }
 
         let subscriberID = UUID()
-        inFlightLock.lock()
-        if var existing = inFlightTasks[key] {
+        let attachedToExisting = inFlightTasks.withLockUnchecked { tasks -> Bool in
+            guard var existing = tasks[key] else { return false }
             existing.callbacks[subscriberID] = completion
-            inFlightTasks[key] = existing
-            inFlightLock.unlock()
+            tasks[key] = existing
+            return true
+        }
+        if attachedToExisting {
             return CoalescedImageLoadHandle { [weak self] in
                 self?.cancelSubscriber(id: subscriberID, forKey: key)
             }
         }
 
-        let task = session.dataTask(with: url) { [weak self] data, _, error in
+        let urlSession = session.withLockUnchecked { $0 }
+        let task = urlSession.dataTask(with: url) { [weak self] data, _, error in
             guard let self = self else { return }
             let result: Result<BSTextLoadedImage, Error>
             if let error = error {
                 result = .failure(error)
             } else if let data = data, let loaded = self.decodeImage(data: data, scale: scale) {
                 let cost = Self.estimatedByteCost(of: loaded.image)
-                self.cache.setObject(loaded.image, forKey: key as NSString, cost: cost)
+                self.cache.withLockUnchecked { $0.setObject(loaded.image, forKey: key as NSString, cost: cost) }
                 result = .success(loaded)
             } else {
                 let decodeError = NSError(
@@ -332,15 +320,14 @@ public final class BSTextDefaultImageLoader: BSTextImageLoader, @unchecked Senda
                 )
                 result = .failure(decodeError)
             }
-            self.inFlightLock.lock()
-            let callbacks = self.inFlightTasks.removeValue(forKey: key)?.callbacks ?? [:]
-            self.inFlightLock.unlock()
+            let callbacks = self.inFlightTasks.withLockUnchecked { $0.removeValue(forKey: key)?.callbacks ?? [:] }
             for callback in callbacks.values {
                 callback(result)
             }
         }
-        inFlightTasks[key] = (task: task, callbacks: [subscriberID: completion])
-        inFlightLock.unlock()
+        inFlightTasks.withLockUnchecked { tasks in
+            tasks[key] = (task: task, callbacks: [subscriberID: completion])
+        }
         task.resume()
         return CoalescedImageLoadHandle { [weak self] in
             self?.cancelSubscriber(id: subscriberID, forKey: key)
@@ -348,21 +335,17 @@ public final class BSTextDefaultImageLoader: BSTextImageLoader, @unchecked Senda
     }
 
     private func cancelSubscriber(id: UUID, forKey key: String) {
-        inFlightLock.lock()
-        guard var entry = inFlightTasks[key] else {
-            inFlightLock.unlock()
-            return
+        let taskToCancel: URLSessionDataTask? = inFlightTasks.withLockUnchecked { tasks in
+            guard var entry = tasks[key] else { return nil }
+            entry.callbacks.removeValue(forKey: id)
+            if entry.callbacks.isEmpty {
+                tasks.removeValue(forKey: key)
+                return entry.task
+            }
+            tasks[key] = entry
+            return nil
         }
-        entry.callbacks.removeValue(forKey: id)
-        if entry.callbacks.isEmpty {
-            inFlightTasks.removeValue(forKey: key)
-            let task = entry.task
-            inFlightLock.unlock()
-            task.cancel()
-        } else {
-            inFlightTasks[key] = entry
-            inFlightLock.unlock()
-        }
+        taskToCancel?.cancel()
     }
 
     private static func frameDuration(for source: CGImageSource, at index: Int) -> TimeInterval {
@@ -401,25 +384,15 @@ public final class BSTextDefaultImageLoader: BSTextImageLoader, @unchecked Senda
 }
 
 /// Global image pipeline used by BSText attachments, copy/paste, and emoji helpers.
-public final class BSTextImagePipeline: @unchecked Sendable {
+public final class BSTextImagePipeline: Sendable {
     public static let shared = BSTextImagePipeline()
 
-    private let lock = NSLock()
-    private var _loader: BSTextImageLoader = BSTextDefaultImageLoader.shared
+    private let loaderStorage = OSAllocatedUnfairLock<any BSTextImageLoader>(initialState: BSTextDefaultImageLoader.shared)
 
     /// Replaces the default ImageIO-based loader with a custom adapter (e.g. Kingfisher, SDWebImage, or a custom animated decoder).
     public var loader: BSTextImageLoader {
-        get {
-            lock.lock()
-            let current = _loader
-            lock.unlock()
-            return current
-        }
-        set {
-            lock.lock()
-            _loader = newValue
-            lock.unlock()
-        }
+        get { loaderStorage.withLock { $0 } }
+        set { loaderStorage.withLock { $0 = newValue } }
     }
 
     public func resetToDefault() {

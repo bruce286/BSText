@@ -26,6 +26,14 @@ jobs:
             echo "error: Editor leakage found in Sources/BSTextRender/" >&2
             exit 1
           fi
+          if git grep -n "nonisolated(unsafe)" Sources/; then
+            echo "error: Forbidden nonisolated(unsafe) found in Sources/" >&2
+            exit 1
+          fi
+          if git grep -n "@unchecked Sendable" Sources/ | grep -v "BSImmutableCTLine: @unchecked Sendable"; then
+            echo "error: Unauthorized @unchecked Sendable found in Sources/" >&2
+            exit 1
+          fi
 
       - name: Pick iOS Simulator
         id: sim

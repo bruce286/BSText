@@ -8,6 +8,7 @@
 
 import UIKit
 import CoreText
+import os
 import BSTextCore
 import BSTextRender
 
@@ -867,10 +868,149 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     internal lazy var _innerContainer = TextContainer() ///< nonnull, inner text container
     internal var _innerLayout: TextLayout? ///< inner text layout, the text in this layout is longer than `_innerText` by appending '\n'
     
+    internal struct CleanupState {
+        var selectionView: TextSelectionView?
+        var caretMagnifier: TextMagnifier?
+        var rangedMagnifier: TextMagnifier?
+        var longPressTimer: Timer?
+        var autoScrollTimer: Timer?
+        var selectionDotFixTimer: Timer?
+    }
+    internal let _cleanupState = OSAllocatedUnfairLock(uncheckedState: CleanupState())
+
+    internal var _cachedDocumentAttachments: [BSAttachmentID: BSAttachmentSpec] = [:]
+    internal var _mountedProviderViews: [BSAttachmentID: UIView] = [:]
+
+    /// Value-type document representation backed by `attributedText`.
+    /// Setting a document replaces `attributedText` with `toNSAttributedString(traitCollection:)`
+    /// and caches attachment specs so provider-backed custom views stay decoupled from the document.
+    public var document: BSTextDocument? {
+        get {
+            var doc = BSTextDocument(nsAttributedString: _innerText)
+            if !_cachedDocumentAttachments.isEmpty {
+                var merged = doc.attachments
+                for (id, spec) in _cachedDocumentAttachments where merged[id] == nil {
+                    merged[id] = spec
+                }
+                doc.attachments = merged
+            }
+            return doc
+        }
+        set {
+            if let doc = newValue {
+                _cachedDocumentAttachments = doc.attachments
+                attributedText = doc.toNSAttributedString(traitCollection: traitCollection)
+            } else {
+                _cachedDocumentAttachments.removeAll()
+                attributedText = nil
+            }
+            _syncAttachmentProviderViews()
+        }
+    }
+
+    /// Main-actor provider that creates, updates, and recycles `UIView` instances for `.bsAttachmentSpec` entries.
+    public weak var attachmentViewProvider: (any BSAttachmentViewProvider)? {
+        didSet {
+            if oldValue !== attachmentViewProvider {
+                if let oldProvider = oldValue {
+                    for (id, view) in _mountedProviderViews {
+                        oldProvider.recycleView(view, for: id)
+                        if view.superview === _containerView {
+                            view.removeFromSuperview()
+                        }
+                    }
+                    _mountedProviderViews.removeAll()
+                }
+                _syncAttachmentProviderViews()
+            }
+        }
+    }
+
+    /// Unified value-type highlight action callback triggered on tap or long-press of `.bsHighlightSpec` ranges.
+    public var onAction: ((BSHighlightAction, BSHighlightContext) -> Void)?
+
+    internal func _dispatchHighlightAction(trigger: BSHighlightContext.Trigger, at range: NSRange, rect: CGRect) -> Bool {
+        let sourceText = _delectedText ?? _innerText
+        guard range.location != NSNotFound,
+              range.location >= 0,
+              range.length >= 0,
+              range.location + range.length <= sourceText.length else {
+            return false
+        }
+        guard let spec = sourceText.attribute(.bsHighlightSpec, at: range.location, effectiveRange: nil) as? BSHighlightSpec else {
+            return false
+        }
+        let substring = (sourceText.string as NSString).substring(with: range)
+        let context = BSHighlightContext(
+            documentRange: BSTextUTF16Range(range),
+            rect: rect,
+            substring: substring,
+            trigger: trigger,
+            userInfo: nil
+        )
+        onAction?(spec.action, context)
+        return onAction != nil
+    }
+
+    internal func _syncAttachmentProviderViews() {
+        guard let provider = attachmentViewProvider, let layout = _innerLayout else {
+            for (id, view) in _mountedProviderViews {
+                attachmentViewProvider?.recycleView(view, for: id)
+                if view.superview === _containerView {
+                    view.removeFromSuperview()
+                }
+            }
+            _mountedProviderViews.removeAll()
+            return
+        }
+
+        let sourceText = _delectedText ?? _innerText
+        let fullRange = NSRange(location: 0, length: sourceText.length)
+        var seenIDs = Set<BSAttachmentID>()
+
+        sourceText.enumerateAttribute(.bsAttachmentSpec, in: fullRange, options: []) { value, range, _ in
+            guard let spec = value as? BSAttachmentSpec else { return }
+            seenIDs.insert(spec.id)
+            let rawRect = layout.rect(for: TextRange(range: range))
+            let viewRect = rawRect.isNull ? .zero : _convertRect(fromLayout: rawRect)
+            let view: UIView
+            if let existing = _mountedProviderViews[spec.id] {
+                provider.updateView(existing, for: spec)
+                view = existing
+            } else {
+                view = provider.makeView(for: spec)
+                _mountedProviderViews[spec.id] = view
+            }
+            if view.superview !== _containerView {
+                _containerView.addSubview(view)
+            }
+            view.frame = viewRect
+        }
+
+        let staleIDs = _mountedProviderViews.keys.filter { !seenIDs.contains($0) }
+        for id in staleIDs {
+            if let view = _mountedProviderViews.removeValue(forKey: id) {
+                provider.recycleView(view, for: id)
+                if view.superview === _containerView {
+                    view.removeFromSuperview()
+                }
+            }
+        }
+    }
+
     internal lazy var _containerView = TextContainerView() ///< nonnull
-    internal nonisolated(unsafe) var _selectionView: TextSelectionView! ///< nonnull
-    internal nonisolated(unsafe) var _magnifierCaret: TextMagnifier! ///< nonnull
-    internal nonisolated(unsafe) var _magnifierRanged: TextMagnifier! ///< nonnull
+    internal var _selectionView: TextSelectionView! {
+        get { _cleanupState.withLockUnchecked { $0.selectionView } }
+        set { _cleanupState.withLockUnchecked { $0.selectionView = newValue } }
+    }
+    internal var _magnifierCaret: TextMagnifier! {
+        get { _cleanupState.withLockUnchecked { $0.caretMagnifier } }
+        set { _cleanupState.withLockUnchecked { $0.caretMagnifier = newValue } }
+    }
+    internal var _magnifierRanged: TextMagnifier! {
+        get { _cleanupState.withLockUnchecked { $0.rangedMagnifier } }
+        set { _cleanupState.withLockUnchecked { $0.rangedMagnifier = newValue } }
+    }
     
     internal lazy var _typingAttributesHolder = NSMutableAttributedString(string: " ") ///< nonnull, typing attributes
     internal var _dataDetector: NSDataDetector?
@@ -885,11 +1025,20 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
     internal var _originalContentInset = UIEdgeInsets.zero ///< the original contentInset before modified
     internal var _originalScrollIndicatorInsets = UIEdgeInsets.zero ///< the original scrollIndicatorInsets before modified
     
-    internal nonisolated(unsafe) var _longPressTimer: Timer?
-    internal nonisolated(unsafe) var _autoScrollTimer: Timer?
+    internal var _longPressTimer: Timer? {
+        get { _cleanupState.withLockUnchecked { $0.longPressTimer } }
+        set { _cleanupState.withLockUnchecked { $0.longPressTimer = newValue } }
+    }
+    internal var _autoScrollTimer: Timer? {
+        get { _cleanupState.withLockUnchecked { $0.autoScrollTimer } }
+        set { _cleanupState.withLockUnchecked { $0.autoScrollTimer = newValue } }
+    }
     internal var _autoScrollOffset: CGFloat = 0 ///< current auto scroll offset which shoud add to scroll view
     internal var _autoScrollAcceleration: Int = 0 ///< an acceleration coefficient for auto scroll
-    internal nonisolated(unsafe) var _selectionDotFixTimer: Timer? ///< fix the selection dot in window if the view is moved by parents
+    internal var _selectionDotFixTimer: Timer? {
+        get { _cleanupState.withLockUnchecked { $0.selectionDotFixTimer } }
+        set { _cleanupState.withLockUnchecked { $0.selectionDotFixTimer = newValue } }
+    }
     internal var _previousOriginInWindow = CGPoint.zero
     
     internal var _touchBeganPoint = CGPoint.zero
@@ -1259,42 +1408,44 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         NotificationCenter.default.removeObserver(self, name: UIPasteboard.changedNotification, object: nil)
         TextDebugOption.remove(self)
 
-        let viewsBox = UncheckedEffectViewsBox(
-            selectionView: _selectionView,
-            caretMagnifier: _magnifierCaret,
-            rangedMagnifier: _magnifierRanged
-        )
+        let captured = _cleanupState.withLockUnchecked { state -> CleanupState in
+            defer { state = CleanupState() }
+            return state
+        }
+        captured.longPressTimer?.invalidate()
+        captured.autoScrollTimer?.invalidate()
+        captured.selectionDotFixTimer?.invalidate()
+
+        let effectViewsLock = OSAllocatedUnfairLock(uncheckedState: (captured.selectionView, captured.caretMagnifier, captured.rangedMagnifier))
         if Thread.isMainThread {
             MainActor.assumeIsolated {
-                if let selectionView = viewsBox.selectionView {
+                let (selectionView, caretMag, rangedMag) = effectViewsLock.withLockUnchecked { $0 }
+                if let selectionView = selectionView {
                     TextEffectWindow.shared?.hide(selectionDot: selectionView)
                 }
-                if let caretMag = viewsBox.caretMagnifier {
+                if let caretMag = caretMag {
                     TextEffectWindow.shared?.hide(caretMag)
                 }
-                if let rangedMag = viewsBox.rangedMagnifier {
+                if let rangedMag = rangedMag {
                     TextEffectWindow.shared?.hide(rangedMag)
                 }
             }
         } else {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if let selectionView = viewsBox.selectionView {
+                    let (selectionView, caretMag, rangedMag) = effectViewsLock.withLockUnchecked { $0 }
+                    if let selectionView = selectionView {
                         TextEffectWindow.shared?.hide(selectionDot: selectionView)
                     }
-                    if let caretMag = viewsBox.caretMagnifier {
+                    if let caretMag = caretMag {
                         TextEffectWindow.shared?.hide(caretMag)
                     }
-                    if let rangedMag = viewsBox.rangedMagnifier {
+                    if let rangedMag = rangedMag {
                         TextEffectWindow.shared?.hide(rangedMag)
                     }
                 }
             }
         }
-
-        _longPressTimer?.invalidate()
-        _autoScrollTimer?.invalidate()
-        _selectionDotFixTimer?.invalidate()
     }
     
     // MARK: - Override For Protect
@@ -1674,18 +1825,17 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
             
             if _highlight != nil {
                 if state.showingHighlight {
-                    if _highlight!.tapAction != nil {
-                        var rect: CGRect = _innerLayout!.rect(for: TextRange(range: _highlightRange))
-                        rect = _convertRect(fromLayout: rect)
-                        _highlight!.tapAction!(self, _innerText, _highlightRange, rect)
-                    } else {
+                    var rect: CGRect = _innerLayout!.rect(for: TextRange(range: _highlightRange))
+                    rect = _convertRect(fromLayout: rect)
+                    let handledBySpec = _dispatchHighlightAction(trigger: .tap, at: _highlightRange, rect: rect)
+                    if let tapAction = _highlight!.tapAction {
+                        tapAction(self, _innerText, _highlightRange, rect)
+                    } else if !handledBySpec {
                         var shouldTap = true
                         if let t = _outerDelegate?.textView?(self, shouldTap: _highlight!, in: _highlightRange) {
                             shouldTap = t
                         }
                         if shouldTap {
-                            var rect = _innerLayout!.rect(for: TextRange(range: _highlightRange))
-                            rect = _convertRect(fromLayout: rect)
                             _outerDelegate?.textView?(self, didTap: _highlight!, in: _highlightRange, rect: rect)
                         }
                     }
@@ -2150,16 +2300,4 @@ open class BSTextView: UIScrollView, UITextInput, UITextInputTraits, UIScrollVie
         return true
     }
     
-}
-
-private final class UncheckedEffectViewsBox: @unchecked Sendable {
-    let selectionView: TextSelectionView?
-    let caretMagnifier: TextMagnifier?
-    let rangedMagnifier: TextMagnifier?
-
-    init(selectionView: TextSelectionView?, caretMagnifier: TextMagnifier?, rangedMagnifier: TextMagnifier?) {
-        self.selectionView = selectionView
-        self.caretMagnifier = caretMagnifier
-        self.rangedMagnifier = rangedMagnifier
-    }
 }

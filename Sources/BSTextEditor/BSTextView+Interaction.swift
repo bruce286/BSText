@@ -77,6 +77,7 @@ extension BSTextView {
         _containerView.frame.size = size
         state.showingHighlight = false
         self.contentSize = size
+        _syncAttachmentProviderViews()
     }
     
     /// Update selection view immediately.
@@ -678,8 +679,13 @@ extension BSTextView {
     /// Start long press timer, used for 'highlight' range text action.
     internal func _startLongPressTimer() {
         _longPressTimer?.invalidate()
-        _longPressTimer = Timer.bs_scheduledTimer(with: kTextViewLongPressMinimumDuration, target: self, selector: #selector(self._trackDidLongPress), userInfo: nil, repeats: false)
-        RunLoop.current.add(_longPressTimer!, forMode: .common)
+        let timer = Timer(timeInterval: kTextViewLongPressMinimumDuration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?._trackDidLongPress()
+            }
+        }
+        _longPressTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
     
     /// Invalidate the long press timer.
@@ -697,11 +703,17 @@ extension BSTextView {
         if state.showingHighlight {
             _hideMenu()
             
+            var rect: CGRect = _innerLayout!.rect(for: TextRange(range: _highlightRange))
+            rect = _convertRect(fromLayout: rect)
+            let handledBySpec = _dispatchHighlightAction(trigger: .longPress, at: _highlightRange, rect: rect)
+            if handledBySpec {
+                dealLongPressAction = true
+            }
             if let action = _highlight?.longPressAction {
                 dealLongPressAction = true
-                var rect: CGRect = _innerLayout!.rect(for: TextRange(range: _highlightRange))
-                rect = _convertRect(fromLayout: rect)
                 action(self, _innerText, _highlightRange, rect)
+                _endTouchTracking()
+            } else if handledBySpec {
                 _endTouchTracking()
             } else {
                 var shouldHighlight = true
@@ -711,8 +723,6 @@ extension BSTextView {
                     }
                     if shouldHighlight {
                         dealLongPressAction = true
-                        var rect: CGRect = _innerLayout!.rect(for: TextRange(range: _highlightRange))
-                        rect = _convertRect(fromLayout: rect)
                         d.textView?(self, didLongPress: _highlight!, in: _highlightRange, rect: rect)
                         _endTouchTracking()
                     }
@@ -767,8 +777,13 @@ extension BSTextView {
     /// Start auto scroll timer, used for auto scroll tick.
     internal func _startAutoScrollTimer() {
         if _autoScrollTimer == nil {
-            _autoScrollTimer = Timer.bs_scheduledTimer(with: kAutoScrollMinimumDuration, target: self, selector: #selector(self._trackDidTickAutoScroll), userInfo: nil, repeats: true)
-            RunLoop.current.add(_autoScrollTimer!, forMode: .common)
+            let timer = Timer(timeInterval: kAutoScrollMinimumDuration, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?._trackDidTickAutoScroll()
+                }
+            }
+            _autoScrollTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         }
     }
     
@@ -916,9 +931,13 @@ extension BSTextView {
     /// Start a timer to fix the selection dot.
     internal func _startSelectionDotFixTimer() {
         _selectionDotFixTimer?.invalidate()
-        let timer = Timer.bs_scheduledTimer(with: 1 / 15.0, target: self, selector: #selector(self._fixSelectionDot), userInfo: nil, repeats: false)
+        let timer = Timer(timeInterval: 1 / 15.0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?._fixSelectionDot()
+            }
+        }
         _selectionDotFixTimer = timer
-        RunLoop.current.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .common)
     }
     
     /// End the timer.

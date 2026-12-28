@@ -1,6 +1,6 @@
 # BSText 3.0 RFC-02：纯值类型属性模型、Swift 6 严格并发（清零 `@unchecked Sendable`）与 Codable 文档协议技术方案
 
-| 关联 Issue | BSTEXT-3.0-RFC-02 | 方案状态 | 设计评审中 |
+| 关联 Issue | BSTEXT-3.0-RFC-02 | 方案状态 | 已落地验证（M2 完成） |
 | --- | --- | --- | --- |
 | **负责人** | @attr-dsl | **涉及端** | iOS（Swift Package：`BSTextCore` / `BSTextRender` / `BSTextEditor` / `BSTextSwiftUI` / `BSTextYYImage` / `BSTextCompat`） |
 | **PRD 链接** | 不适用（基础库 3.0 架构演进 RFC） | **设计稿** | 不适用 |
@@ -15,10 +15,10 @@
 
 | 待确认问题 | 当前假设 / 备选方案 | 确认人 | 结论 |
 | --- | --- | --- | --- |
-| `BSTextCompat` 对 2.x `TextArchiver` 数据的支持周期与是否保留运行时 `NSKeyedUnarchiver` | 默认在 3.0.x 保留只读单向导入（`requiresSecureCoding = true` + 严格白名单），计划 3.2 移除 | @架构负责人 | 待确认 |
-| `BSColorValue` 对 iOS 动态语义色（`UIColor.label` / `systemBlue`）的序列化编码方式 | 默认使用开放字符串 `semanticToken` + 浅/深色 `sRGBA` 回退双写，备选仅存 `sRGBA` | @设计系统 / @iOS | 待确认 |
-| `BSTextDocument` 顶层容器是否需要携带内联字体字重/样式表（Font Registry）以跨端对齐排版 | 默认仅存 `family` / `size` / `weight` / `traits` / `textStyle`，不嵌入二进制字体文件 | @iOS / @服务端 | 待确认 |
-| `BSAttachmentID` 的默认底层类型选用 `String` 还是 `UUID` | 默认采用 `struct BSAttachmentID: RawRepresentable, Hashable, Codable, Sendable { let rawValue: String }` 以兼容业务服务端字符串 ID | @iOS / @服务端 | 待确认 |
+| `BSTextCompat` 对 2.x `TextArchiver` 数据的支持周期与是否保留运行时 `NSKeyedUnarchiver` | 默认在 3.0.x 保留只读单向导入（`requiresSecureCoding = true` + 严格白名单），计划 3.2 移除 | @架构负责人 | 已确认并落地（`BSTextLegacyMigrator`） |
+| `BSColorValue` 对 iOS 动态语义色（`UIColor.label` / `systemBlue`）的序列化编码方式 | 默认使用开放字符串 `semanticToken` + 浅/深色 `sRGBA` 回退双写，备选仅存 `sRGBA` | @设计系统 / @iOS | 已确认并落地（双写方案） |
+| `BSTextDocument` 顶层容器是否需要携带内联字体字重/样式表（Font Registry）以跨端对齐排版 | 默认仅存 `family` / `size` / `weight` / `traits` / `textStyle`，不嵌入二进制字体文件 | @iOS / @服务端 | 已确认并落地（仅存 `BSFontSpec`） |
+| `BSAttachmentID` 的默认底层类型选用 `String` 还是 `UUID` | 默认采用 `struct BSAttachmentID: RawRepresentable, Hashable, Codable, Sendable { let rawValue: String }` 以兼容业务服务端字符串 ID | @iOS / @服务端 | 已确认并落地（`String`） |
 
 **TODO（技术评审会议上记录的待办事项）：**
 

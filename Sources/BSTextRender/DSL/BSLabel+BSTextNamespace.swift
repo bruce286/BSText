@@ -8,11 +8,7 @@
 
 import BSTextCore
 import UIKit
-
-private final class UncheckedBSLabelBox: @unchecked Sendable {
-    weak var label: BSLabel?
-    init(_ label: BSLabel) { self.label = label }
-}
+import os
 
 package final class BSLabelExpandState {
     var isExpanded: Bool
@@ -82,13 +78,13 @@ public extension BSTextWrapper where Base: BSLabel {
         let token = base._asyncLayoutToken &+ 1
         base._asyncLayoutToken = token
 
-        let labelBox = UncheckedBSLabelBox(base)
-        let textBox = UncheckedAttributedStringBox((text.copy() as? NSAttributedString) ?? text)
-        return Task {
+        let textCopy = (text.copy() as? NSAttributedString) ?? text
+        let textBox = OSAllocatedUnfairLock<NSAttributedString>(uncheckedState: textCopy)
+        return Task { [weak label = base] in
             let computed = await TextLayout.layoutAsync(container: container, textBox: textBox)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let label = labelBox.label else { return }
+                guard let label = label else { return }
                 guard label._asyncLayoutToken == token else { return }
                 label.ignoreCommonProperties = true
                 label.textLayout = computed

@@ -10,7 +10,7 @@ import os
 
 /// Registry of classes permitted during `NSSecureCoding` unarchiving across BSText modules.
 public enum BSTextCoreArchiverRegistry {
-    private struct State: @unchecked Sendable {
+    private struct State {
         var classes: [AnyClass]
         var identifiers: Set<ObjectIdentifier>
     }
@@ -47,12 +47,12 @@ public enum BSTextCoreArchiverRegistry {
         for cls in initialClasses {
             ids.insert(ObjectIdentifier(cls))
         }
-        return OSAllocatedUnfairLock(initialState: State(classes: initialClasses, identifiers: ids))
+        return OSAllocatedUnfairLock(uncheckedState: State(classes: initialClasses, identifiers: ids))
     }()
 
     /// Registers a single class for secure unarchiving. Thread-safe and idempotent.
     public static func registerAllowedClass(_ cls: AnyClass) {
-        storage.withLock { state in
+        storage.withLockUnchecked { state in
             let id = ObjectIdentifier(cls)
             if state.identifiers.insert(id).inserted {
                 state.classes.append(cls)
@@ -62,7 +62,7 @@ public enum BSTextCoreArchiverRegistry {
 
     /// Registers multiple classes for secure unarchiving. Thread-safe and idempotent.
     public static func registerAllowedClasses(_ classes: [AnyClass]) {
-        storage.withLock { state in
+        storage.withLockUnchecked { state in
             for cls in classes {
                 let id = ObjectIdentifier(cls)
                 if state.identifiers.insert(id).inserted {
@@ -74,6 +74,6 @@ public enum BSTextCoreArchiverRegistry {
 
     /// Returns a snapshot of all currently registered allowlisted classes.
     package static func allowedClassesSnapshot() -> [AnyClass] {
-        return storage.withLock { $0.classes }
+        return storage.withLockUnchecked { $0.classes }
     }
 }

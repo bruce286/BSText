@@ -10,7 +10,7 @@ import CoreText
 import os
 
 private enum ActiveRunDelegateBufferRegistry {
-    // Store raw pointer bit patterns as Sendable UInt values to eliminate @unchecked Sendable.
+    // Store raw pointer bit patterns as Sendable UInt values for strict Swift 6 safety.
     private static let pointers = OSAllocatedUnfairLock<Set<UInt>>(initialState: Set<UInt>())
 
     static func insert(_ pointer: UnsafeRawPointer) {
@@ -35,11 +35,35 @@ private enum ActiveRunDelegateBufferRegistry {
     }
 }
 
-public class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding, @unchecked Sendable {
-    public var userInfo: NSMutableDictionary?
-    @objc public var ascent: CGFloat = 0
-    @objc public var descent: CGFloat = 0
-    @objc public var width: CGFloat = 0
+public final class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding, Sendable {
+    private struct State {
+        var userInfo: NSMutableDictionary?
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var width: CGFloat = 0
+    }
+
+    private let _state: OSAllocatedUnfairLock<State>
+
+    public var userInfo: NSMutableDictionary? {
+        get { _state.withLockUnchecked { $0.userInfo } }
+        set { _state.withLockUnchecked { $0.userInfo = newValue } }
+    }
+
+    @objc public var ascent: CGFloat {
+        get { _state.withLockUnchecked { $0.ascent } }
+        set { _state.withLockUnchecked { $0.ascent = newValue } }
+    }
+
+    @objc public var descent: CGFloat {
+        get { _state.withLockUnchecked { $0.descent } }
+        set { _state.withLockUnchecked { $0.descent = newValue } }
+    }
+
+    @objc public var width: CGFloat {
+        get { _state.withLockUnchecked { $0.width } }
+        set { _state.withLockUnchecked { $0.width = newValue } }
+    }
 
     package static func delegate(from runDelegate: CTRunDelegate) -> TextRunDelegate? {
         let ref = CTRunDelegateGetRefCon(runDelegate)
@@ -74,36 +98,46 @@ public class TextRunDelegate: NSObject, NSCopying, NSCoding, NSSecureCoding, @un
     }
 
     @objc public override init() {
+        self._state = OSAllocatedUnfairLock(uncheckedState: State())
         super.init()
     }
 
     // MARK: - NSCoding
     @objc public func encode(with aCoder: NSCoder) {
-        aCoder.encode(Float(ascent), forKey: "ascent")
-        aCoder.encode(Float(descent), forKey: "descent")
-        aCoder.encode(Float(width), forKey: "width")
-        aCoder.encode(userInfo, forKey: "userInfo")
+        let snap = _state.withLockUnchecked { $0 }
+        aCoder.encode(Float(snap.ascent), forKey: "ascent")
+        aCoder.encode(Float(snap.descent), forKey: "descent")
+        aCoder.encode(Float(snap.width), forKey: "width")
+        aCoder.encode(snap.userInfo, forKey: "userInfo")
     }
 
     @objc required public init?(coder aDecoder: NSCoder) {
-        super.init()
-        ascent = CGFloat(aDecoder.decodeFloat(forKey: "ascent"))
-        descent = CGFloat(aDecoder.decodeFloat(forKey: "descent"))
-        width = CGFloat(aDecoder.decodeFloat(forKey: "width"))
+        let info: NSMutableDictionary?
         if let decoded = aDecoder.decodeObject(of: BSTextCoreArchiverRegistry.allowedClassesSnapshot(), forKey: "userInfo") as? NSDictionary {
-            userInfo = decoded.mutableCopy() as? NSMutableDictionary
+            info = decoded.mutableCopy() as? NSMutableDictionary
         } else {
-            userInfo = nil
+            info = nil
         }
+        let initial = State(
+            userInfo: info,
+            ascent: CGFloat(aDecoder.decodeFloat(forKey: "ascent")),
+            descent: CGFloat(aDecoder.decodeFloat(forKey: "descent")),
+            width: CGFloat(aDecoder.decodeFloat(forKey: "width"))
+        )
+        self._state = OSAllocatedUnfairLock(uncheckedState: initial)
+        super.init()
     }
 
     // MARK: - NSCopying
     @objc public func copy(with zone: NSZone? = nil) -> Any {
+        let snap = _state.withLockUnchecked { $0 }
         let one = TextRunDelegate()
-        one.ascent = ascent
-        one.descent = descent
-        one.width = width
-        one.userInfo = userInfo?.mutableCopy() as? NSMutableDictionary
+        one._state.withLockUnchecked { state in
+            state.ascent = snap.ascent
+            state.descent = snap.descent
+            state.width = snap.width
+            state.userInfo = snap.userInfo?.mutableCopy() as? NSMutableDictionary
+        }
         return one
     }
 

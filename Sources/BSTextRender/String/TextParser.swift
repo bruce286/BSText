@@ -8,11 +8,7 @@
 
 import BSTextCore
 import UIKit
-
-private final class UncheckedMutableAttributedStringBox: @unchecked Sendable {
-    let value: NSMutableAttributedString?
-    init(_ value: NSMutableAttributedString?) { self.value = value }
-}
+import os
 
 /**
  The TextParser protocol declares the required method for text editor views and BSLabel
@@ -538,12 +534,12 @@ public class TextSimpleEmoticonParser: NSObject, TextParser {
             }
             let atr: NSMutableAttributedString?
             if Thread.isMainThread {
-                let box = MainActor.assumeIsolated {
-                    UncheckedMutableAttributedStringBox(
-                        NSAttributedString._bs_attachmentString(with: emoticon, fontSize: fontSize)
-                    )
+                let resultBox = OSAllocatedUnfairLock<NSMutableAttributedString?>(uncheckedState: nil)
+                MainActor.assumeIsolated {
+                    let built = NSAttributedString._bs_attachmentString(with: emoticon, fontSize: fontSize)
+                    resultBox.withLockUnchecked { $0 = built }
                 }
-                atr = box.value
+                atr = resultBox.withLockUnchecked { $0 }
             } else {
                 atr = NSAttributedString._bs_attachmentString(
                     with: emoticon,

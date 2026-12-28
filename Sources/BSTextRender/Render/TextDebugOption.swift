@@ -8,6 +8,7 @@
 
 import BSTextCore
 import UIKit
+import os
 
 /**
  The TextDebugTarget protocol defines the method a debug target should implement.
@@ -26,111 +27,132 @@ import UIKit
     var debugOption: TextDebugOption? { get set }
 }
 
-private final class DebugOptionStore: @unchecked Sendable {
+private final class DebugOptionStore: Sendable {
+    struct State {
+        let targets = NSPointerArray.weakObjects()
+        var sharedOption = TextDebugOption()
+    }
+
     static let shared = DebugOptionStore()
-    let lock = NSLock()
-    let targets = NSPointerArray.weakObjects()
-    var sharedOption: TextDebugOption = TextDebugOption()
+    let state = OSAllocatedUnfairLock<State>(uncheckedState: State())
 }
 
-@objc public class TextDebugOption: NSObject, NSCopying, @unchecked Sendable {
-    
+@objc public final class TextDebugOption: NSObject, NSCopying, Sendable {
+
+    private struct Storage {
+        var baselineColor: UIColor?
+        var ctFrameBorderColor: UIColor?
+        var ctFrameFillColor: UIColor?
+        var ctLineBorderColor: UIColor?
+        var ctLineFillColor: UIColor?
+        var ctLineNumberColor: UIColor?
+        var ctRunBorderColor: UIColor?
+        var ctRunFillColor: UIColor?
+        var ctRunNumberColor: UIColor?
+        var cgGlyphBorderColor: UIColor?
+        var cgGlyphFillColor: UIColor?
+    }
+
+    private let storage = OSAllocatedUnfairLock<Storage>(uncheckedState: Storage())
+
     @objc public static var shared: TextDebugOption {
         get {
-            let store = DebugOptionStore.shared
-            store.lock.lock()
-            let option = store.sharedOption.copy() as! TextDebugOption
-            store.lock.unlock()
-            return option
+            DebugOptionStore.shared.state.withLockUnchecked { $0.sharedOption.copy() as! TextDebugOption }
         }
         set {
-            let store = DebugOptionStore.shared
             let snapshot = newValue.copy() as! TextDebugOption
-            store.lock.lock()
-            store.sharedOption = snapshot
-            store.lock.unlock()
+            DebugOptionStore.shared.state.withLockUnchecked { $0.sharedOption = snapshot }
         }
     }
-    
+
     /*/< baseline color */
-    @objc public var baselineColor: UIColor?
+    @objc public var baselineColor: UIColor? {
+        get { storage.withLockUnchecked { $0.baselineColor } }
+        set { storage.withLockUnchecked { $0.baselineColor = newValue } }
+    }
     /*/< CTFrame path border color */
-    @objc public var ctFrameBorderColor: UIColor?
+    @objc public var ctFrameBorderColor: UIColor? {
+        get { storage.withLockUnchecked { $0.ctFrameBorderColor } }
+        set { storage.withLockUnchecked { $0.ctFrameBorderColor = newValue } }
+    }
     /*/< CTFrame path fill color */
-    @objc public var ctFrameFillColor: UIColor?
+    @objc public var ctFrameFillColor: UIColor? {
+        get { storage.withLockUnchecked { $0.ctFrameFillColor } }
+        set { storage.withLockUnchecked { $0.ctFrameFillColor = newValue } }
+    }
     /*/< CTLine bounds border color */
-    @objc public var ctLineBorderColor: UIColor?
+    @objc public var ctLineBorderColor: UIColor? {
+        get { storage.withLockUnchecked { $0.ctLineBorderColor } }
+        set { storage.withLockUnchecked { $0.ctLineBorderColor = newValue } }
+    }
     /*/< CTLine bounds fill color */
-    @objc public var ctLineFillColor: UIColor?
+    @objc public var ctLineFillColor: UIColor? {
+        get { storage.withLockUnchecked { $0.ctLineFillColor } }
+        set { storage.withLockUnchecked { $0.ctLineFillColor = newValue } }
+    }
     /*/< CTLine line number color */
-    @objc public var ctLineNumberColor: UIColor?
+    @objc public var ctLineNumberColor: UIColor? {
+        get { storage.withLockUnchecked { $0.ctLineNumberColor } }
+        set { storage.withLockUnchecked { $0.ctLineNumberColor = newValue } }
+    }
     /*/< CTRun bounds border color */
-    @objc public var ctRunBorderColor: UIColor?
+    @objc public var ctRunBorderColor: UIColor? {
+        get { storage.withLockUnchecked { $0.ctRunBorderColor } }
+        set { storage.withLockUnchecked { $0.ctRunBorderColor = newValue } }
+    }
     /*/< CTRun bounds fill color */
-    @objc public var ctRunFillColor: UIColor?
+    @objc public var ctRunFillColor: UIColor? {
+        get { storage.withLockUnchecked { $0.ctRunFillColor } }
+        set { storage.withLockUnchecked { $0.ctRunFillColor = newValue } }
+    }
     /*/< CTRun number color */
-    @objc public var ctRunNumberColor: UIColor?
+    @objc public var ctRunNumberColor: UIColor? {
+        get { storage.withLockUnchecked { $0.ctRunNumberColor } }
+        set { storage.withLockUnchecked { $0.ctRunNumberColor = newValue } }
+    }
     /*/< CGGlyph bounds border color */
-    @objc public var cgGlyphBorderColor: UIColor?
+    @objc public var cgGlyphBorderColor: UIColor? {
+        get { storage.withLockUnchecked { $0.cgGlyphBorderColor } }
+        set { storage.withLockUnchecked { $0.cgGlyphBorderColor = newValue } }
+    }
     ///< CGGlyph bounds fill color
-    @objc public var cgGlyphFillColor: UIColor?
-    
+    @objc public var cgGlyphFillColor: UIColor? {
+        get { storage.withLockUnchecked { $0.cgGlyphFillColor } }
+        set { storage.withLockUnchecked { $0.cgGlyphFillColor = newValue } }
+    }
+
     public override init() {
         super.init()
     }
-    
+
     public func copy(with zone: NSZone? = nil) -> Any {
+        let snapshot = storage.withLockUnchecked { $0 }
         let op = TextDebugOption()
-        op.baselineColor = baselineColor
-        op.ctFrameBorderColor = ctFrameBorderColor
-        op.ctFrameFillColor = ctFrameFillColor
-        op.ctLineBorderColor = ctLineBorderColor
-        op.ctLineFillColor = ctLineFillColor
-        op.ctLineNumberColor = ctLineNumberColor
-        op.ctRunBorderColor = ctRunBorderColor
-        op.ctRunFillColor = ctRunFillColor
-        op.ctRunNumberColor = ctRunNumberColor
-        op.cgGlyphBorderColor = cgGlyphBorderColor
-        op.cgGlyphFillColor = cgGlyphFillColor
+        op.storage.withLockUnchecked { $0 = snapshot }
         return op
     }
-    
+
     ///< `YES`: at least one debug color is visible. `NO`: all debug color is invisible/nil.
     @objc public var needDrawDebug: Bool {
-        
-        if ((self.baselineColor != nil) ||
-            (self.ctFrameBorderColor != nil) ||
-            (self.ctFrameFillColor != nil) ||
-            (self.ctLineBorderColor != nil) ||
-            (self.ctLineFillColor != nil) ||
-            (self.ctLineNumberColor != nil) ||
-            (self.ctRunBorderColor != nil) ||
-            (self.ctRunFillColor != nil) ||
-            (self.ctRunNumberColor != nil) ||
-            (self.cgGlyphBorderColor != nil) ||
-            (self.cgGlyphFillColor != nil)) {
-            
-            return true
-        }
-        
-        return false
+        let s = storage.withLockUnchecked { $0 }
+        return s.baselineColor != nil ||
+            s.ctFrameBorderColor != nil ||
+            s.ctFrameFillColor != nil ||
+            s.ctLineBorderColor != nil ||
+            s.ctLineFillColor != nil ||
+            s.ctLineNumberColor != nil ||
+            s.ctRunBorderColor != nil ||
+            s.ctRunFillColor != nil ||
+            s.ctRunNumberColor != nil ||
+            s.cgGlyphBorderColor != nil ||
+            s.cgGlyphFillColor != nil
     }
 
     ///< Set all debug color to nil.
     @objc public func clear() {
-        self.baselineColor = nil;
-        self.ctFrameBorderColor = nil;
-        self.ctFrameFillColor = nil;
-        self.ctLineBorderColor = nil;
-        self.ctLineFillColor = nil;
-        self.ctLineNumberColor = nil;
-        self.ctRunBorderColor = nil;
-        self.ctRunFillColor = nil;
-        self.ctRunNumberColor = nil;
-        self.cgGlyphBorderColor = nil;
-        self.cgGlyphFillColor = nil;
+        storage.withLockUnchecked { $0 = Storage() }
     }
-    
+
     /**
      Add a debug target.
      
@@ -142,12 +164,11 @@ private final class DebugOptionStore: @unchecked Sendable {
      */
     @objc(addDebugTarget:)
     public class func add(_ target: TextDebugTarget?) {
-        let store = DebugOptionStore.shared
-        store.lock.lock()
-        store.targets.addObject(target)
-        store.lock.unlock()
+        DebugOptionStore.shared.state.withLockUnchecked {
+            $0.targets.addObject(target)
+        }
     }
-    
+
     /**
      Remove a debug target which is added by `addDebugTarget:`.
      
@@ -155,18 +176,17 @@ private final class DebugOptionStore: @unchecked Sendable {
      */
     @objc(removeDebugTarget:)
     public class func remove(_ target: TextDebugTarget?) {
-        let store = DebugOptionStore.shared
-        store.lock.lock()
-        for i in (0..<store.targets.count).reversed() {
-            if let obj = store.targets.object(at: i) as? TextDebugTarget,
-               obj === target {
-                store.targets.removePointer(at: i)
-                break
+        DebugOptionStore.shared.state.withLockUnchecked { state in
+            for i in (0..<state.targets.count).reversed() {
+                if let obj = state.targets.object(at: i) as? TextDebugTarget,
+                   obj === target {
+                    state.targets.removePointer(at: i)
+                    break
+                }
             }
         }
-        store.lock.unlock()
     }
-    
+
     /**
      Returns the shared debug option.
      
@@ -175,7 +195,7 @@ private final class DebugOptionStore: @unchecked Sendable {
     @objc public class func sharedDebugOption() -> TextDebugOption? {
         return shared
     }
-    
+
     /**
      Set a debug option as shared debug option.
      This method must be called on main thread.
@@ -188,15 +208,14 @@ private final class DebugOptionStore: @unchecked Sendable {
     @MainActor
     @objc public class func setSharedDebugOption(_ option: TextDebugOption) {
         assert(Thread.isMainThread, "This method must be called on the main thread")
-        
+
         let snapshot = option.copy() as! TextDebugOption
-        let store = DebugOptionStore.shared
-        store.lock.lock()
-        store.sharedOption = snapshot
-        store.targets.compact()
-        let liveTargets = store.targets.allObjects.compactMap { $0 as? TextDebugTarget }
-        store.lock.unlock()
-        
+        let liveTargets: [TextDebugTarget] = DebugOptionStore.shared.state.withLockUnchecked { state in
+            state.sharedOption = snapshot
+            state.targets.compact()
+            return state.targets.allObjects.compactMap { $0 as? TextDebugTarget }
+        }
+
         for target in liveTargets {
             target.debugOption = snapshot.copy() as? TextDebugOption
         }

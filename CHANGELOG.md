@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.0 (M2 — Pure Value Model, Codable Document & Swift 6 Zero-Exemption Concurrency)
+
+### Value Model & Document Protocol
+- **Pure value-type model in `BSTextCore`**: added `BSJSONValue`, `BSTextUTF16Range`, `BSSize`, `BSAffineTransform`, `BSBlendMode`, `BSLineJoin`, `BSVerticalAlignment`, `BSColorValue`, `BSFontSpec`, `BSParagraphSpec`, `BSShadowStyle`, `BSLineStyle`, `BSDecorationStyle`, `BSBorderStyle`, `BSRubySpec`, `BSBindingSpec`, `BSAttachmentID`, `BSAttachmentKind`, `BSAttachmentSpec`, `BSHighlightVisualStyle`, `BSHighlightAction`, `BSHighlightSpec`, `BSTextAttributes`, `BSTextDocument` (Schema v1), `BSTextDocumentError`, and `BSTextDiagnostics`.
+- **Native `AttributedString` scopes**: added `AttributeScopes.BSTextCoreAttributes` (`\.bsTextCore`) in `BSTextCore` and `AttributeScopes.BSTextAttributes` (`\.bsText`) in `BSTextRender`, supporting full round-trip with `BSTextDocument` and `NSAttributedString`.
+- **Externalized view & action boundaries**: added `BSAttachmentViewProvider`, `BSHighlightContext`, and `document` / `attachmentViewProvider` / `onAction` on `BSLabel`, `BSTextView`, and SwiftUI `BSLabelView` / `BSTextViewWrapper` with zero closure/view retention inside CoreText or document models.
+- **One-way 2.x migrator**: added `BSTextCompat.BSTextLegacyMigrator` (`requiresSecureCoding = true` + allow-list validation, privacy-safe `BSTextMigrationReport`, and diagnostics emission for dropped closures/views/non-JSON payloads).
+
+### Concurrency & CI Hardening
+- **Zero-exemption Swift 6 concurrency**: introduced `BSTextAtomicInt32` (`Synchronization.Atomic` on iOS 18+ with `OSAllocatedUnfairLock` fallback on iOS 16–17), eliminated `nonisolated(unsafe)` across all `Sources/` targets, and cleared `@unchecked Sendable` down to the sole approved `BSImmutableCTLine` handle.
+- **Warning cleanup & CI gate**: cleared deprecated `Timer.bs_scheduledTimer` warnings and unused `resolvedTraits` warnings; added CI enforcement forbidding `nonisolated(unsafe)` and unauthorized `@unchecked Sendable` in `Sources/`; added `BSTextValueModelAndDocumentTests` and `BSTextM2IntegrationAndMigrationTests`.
+
 ## 3.0.0 (M1 — Modular Architecture & Swift 6 Foundation)
 
 ### Architecture & Packaging

@@ -15,6 +15,7 @@ public struct BSLabelView: UIViewRepresentable {
         case attributed(NSAttributedString)
         case plain(String)
         case layout(TextLayout)
+        case document(BSTextDocument)
 
         static func == (lhs: Content, rhs: Content) -> Bool {
             switch (lhs, rhs) {
@@ -24,6 +25,8 @@ public struct BSLabelView: UIViewRepresentable {
                 return a == b
             case (.layout(let a), .layout(let b)):
                 return a === b
+            case (.document(let a), .document(let b)):
+                return a == b
             default:
                 return false
             }
@@ -50,6 +53,8 @@ public struct BSLabelView: UIViewRepresentable {
     private var onHighlightTap: TextAction?
     private var onTextTap: TextAction?
     private var onExpandToggle: ((Bool) -> Void)?
+    private var attachmentViewProvider: (any BSAttachmentViewProvider)?
+    private var onAction: ((BSHighlightAction, BSHighlightContext) -> Void)?
 
     public init(
         attributedText: NSAttributedString? = nil,
@@ -76,6 +81,13 @@ public struct BSLabelView: UIViewRepresentable {
 
     public init(layout: TextLayout) {
         self.content = .layout(layout)
+        self.lineBreakMode = .byTruncatingTail
+        self.displaysAsynchronously = false
+        self.adjustsFontForContentSizeCategory = false
+    }
+
+    public init(document: BSTextDocument) {
+        self.content = .document(document)
         self.lineBreakMode = .byTruncatingTail
         self.displaysAsynchronously = false
         self.adjustsFontForContentSizeCategory = false
@@ -138,7 +150,11 @@ public struct BSLabelView: UIViewRepresentable {
             return cached
         }
 
-        let measureText = buildMeasurementText(fallbackFont: font ?? uiView.font, fallbackColor: textColor ?? uiView.textColor)
+        let measureText = buildMeasurementText(
+            fallbackFont: font ?? uiView.font,
+            fallbackColor: textColor ?? uiView.textColor,
+            traitCollection: uiView.traitCollection
+        )
         let container = TextContainer()
         container.size = CGSize(width: targetWidth, height: TextContainer.textContainerMaxSize.height)
         container.maximumNumberOfRows = resolvedLineLimit
@@ -170,11 +186,15 @@ public struct BSLabelView: UIViewRepresentable {
         return result
     }
 
-    private func buildMeasurementText(fallbackFont: UIFont?, fallbackColor: UIColor?) -> NSAttributedString {
+    private func buildMeasurementText(fallbackFont: UIFont?, fallbackColor: UIColor?, traitCollection: UITraitCollection) -> NSAttributedString {
         let base: NSMutableAttributedString
         switch content {
         case .layout(let layout):
             return layout.text ?? NSAttributedString()
+        case .document(let doc):
+            let converted = doc.toNSAttributedString(traitCollection: traitCollection)
+            let filled = Self.applyingDefaultAttributes(to: converted, defaultFont: font, defaultColor: textColor)
+            base = NSMutableAttributedString(attributedString: filled)
         case .attributed(let attr):
             let filled = Self.applyingDefaultAttributes(to: attr, defaultFont: font, defaultColor: textColor)
             base = NSMutableAttributedString(attributedString: filled)
@@ -283,6 +303,8 @@ public struct BSLabelView: UIViewRepresentable {
         }
         label.highlightTapAction = onHighlightTap
         label.textTapAction = onTextTap
+        label.attachmentViewProvider = attachmentViewProvider
+        label.onAction = onAction
 
         let currentParserID = parser.map { ObjectIdentifier($0) }
         let parserChanged = force || coordinator.lastParserID != currentParserID
@@ -292,6 +314,12 @@ public struct BSLabelView: UIViewRepresentable {
             if contentChanged {
                 label.ignoreCommonProperties = true
                 label.textLayout = layout
+            }
+        case .document(let doc):
+            if contentChanged {
+                label.ignoreCommonProperties = false
+                label.truncationToken = truncationToken
+                label.document = doc
             }
         case .attributed(let attr):
             if contentChanged {
@@ -473,6 +501,18 @@ public extension BSLabelView {
     func onTextTap(_ action: @escaping TextAction) -> BSLabelView {
         var copy = self
         copy.onTextTap = action
+        return copy
+    }
+
+    func attachmentViewProvider(_ provider: (any BSAttachmentViewProvider)?) -> BSLabelView {
+        var copy = self
+        copy.attachmentViewProvider = provider
+        return copy
+    }
+
+    func onAction(_ action: @escaping (BSHighlightAction, BSHighlightContext) -> Void) -> BSLabelView {
+        var copy = self
+        copy.onAction = action
         return copy
     }
 }

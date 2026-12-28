@@ -163,8 +163,8 @@ public struct BSTextColorPalette: Hashable, Sendable {
 }
 
 /// Platform-independent font descriptor constructible into a CoreText `CTFont` without UIKit.
-public struct BSTextFontDescriptor: Hashable, Sendable {
-    public struct Traits: OptionSet, Hashable, Sendable {
+public struct BSTextFontDescriptor: Codable, Hashable, Sendable {
+    public struct Traits: OptionSet, Codable, Hashable, Sendable {
         public let rawValue: UInt32
         public init(rawValue: UInt32) { self.rawValue = rawValue }
 
@@ -218,7 +218,7 @@ public struct BSTextFontDescriptor: Hashable, Sendable {
 }
 
 /// Platform-independent edge insets value type.
-public struct BSTextEdgeInsets: Hashable, Sendable {
+public struct BSTextEdgeInsets: Codable, Hashable, Sendable {
     public var top: CGFloat
     public var left: CGFloat
     public var bottom: CGFloat
@@ -243,7 +243,7 @@ public struct BSTextEdgeInsets: Hashable, Sendable {
 }
 
 /// Platform-independent content fit mode aligned numerically with `UIView.ContentMode` (0...12).
-public enum BSTextContentFitMode: Int, Hashable, Sendable {
+public enum BSTextContentFitMode: Int, Codable, Hashable, Sendable {
     case scaleToFill = 0
     case scaleAspectFit = 1
     case scaleAspectFill = 2
@@ -258,6 +258,9 @@ public enum BSTextContentFitMode: Int, Hashable, Sendable {
     case bottomLeft = 11
     case bottomRight = 12
 }
+
+public typealias BSEdgeInsets = BSTextEdgeInsets
+public typealias BSContentMode = BSTextContentFitMode
 
 /// Thin Sendable wrapper around an immutable CoreText `CTLine` handle (approved CoreText exception).
 public final class BSImmutableCTLine: @unchecked Sendable {

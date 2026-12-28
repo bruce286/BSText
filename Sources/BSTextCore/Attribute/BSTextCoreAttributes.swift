@@ -7,6 +7,7 @@
 
 import Foundation
 import CoreText
+import os
 
 // MARK: - Enum Define
 
@@ -177,10 +178,16 @@ public final class TextAttribute: NSObject, Sendable {
 // MARK: - Core Value-Equal Attribute Models
 
 /// Stores the original plain text when a range is replaced (e.g. emoji/attachment).
-public class TextBackedString: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
-    @objc public var string: String?
+public final class TextBackedString: NSObject, NSCoding, NSCopying, NSSecureCoding, Sendable {
+    private let _string: OSAllocatedUnfairLock<String?>
+
+    @objc public var string: String? {
+        get { _string.withLock { $0 } }
+        set { _string.withLock { $0 = newValue } }
+    }
 
     public override init() {
+        self._string = OSAllocatedUnfairLock(initialState: nil)
         super.init()
     }
 
@@ -195,8 +202,9 @@ public class TextBackedString: NSObject, NSCoding, NSCopying, NSSecureCoding, @u
     }
 
     public required init?(coder aDecoder: NSCoder) {
+        let decoded = aDecoder.decodeObject(of: NSString.self, forKey: "string") as String?
+        self._string = OSAllocatedUnfairLock(initialState: decoded)
         super.init()
-        string = aDecoder.decodeObject(of: NSString.self, forKey: "string") as String?
     }
 
     public func copy(with zone: NSZone? = nil) -> Any {
@@ -223,10 +231,16 @@ public class TextBackedString: NSObject, NSCoding, NSCopying, NSSecureCoding, @u
 }
 
 /// Marks a range of characters as a single logical unit during selection and deletion.
-public class TextBinding: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
-    @objc public var deleteConfirm = false
+public final class TextBinding: NSObject, NSCoding, NSCopying, NSSecureCoding, Sendable {
+    private let _deleteConfirm: OSAllocatedUnfairLock<Bool>
+
+    @objc public var deleteConfirm: Bool {
+        get { _deleteConfirm.withLock { $0 } }
+        set { _deleteConfirm.withLock { $0 = newValue } }
+    }
 
     public override init() {
+        self._deleteConfirm = OSAllocatedUnfairLock(initialState: false)
         super.init()
     }
 
@@ -242,8 +256,9 @@ public class TextBinding: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchec
     }
 
     public required init?(coder aDecoder: NSCoder) {
+        let decoded = aDecoder.decodeBool(forKey: "deleteConfirm")
+        self._deleteConfirm = OSAllocatedUnfairLock(initialState: decoded)
         super.init()
-        deleteConfirm = aDecoder.decodeBool(forKey: "deleteConfirm")
     }
 
     public func copy(with zone: NSZone? = nil) -> Any {

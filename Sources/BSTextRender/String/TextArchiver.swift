@@ -99,6 +99,107 @@ public class TextUnarchiver: NSKeyedUnarchiver {
         let decoded = unarchiver.decodeObject(of: Self.allowedClassesSnapshot(), forKey: NSKeyedArchiveRootObjectKey)
         return decoded.map { restoreCoreFoundationObjects(in: $0) }
     }
+
+    /// Single-pass secure unarchiver for 2.x migration.
+    /// Keeps default `decodingFailurePolicy` and uses `decodeObject(of:forKey:)` to avoid
+    /// iOS 26.5 `UIImage.init?(coder:)` optional `NSData` probe errors poisoning `decodeTopLevelObject`.
+    package class func unarchiveForMigration(with data: Data) -> Result<Any, BSTextDocumentError> {
+        guard !data.isEmpty else {
+            return .failure(.corruptedArchive)
+        }
+        guard let unarchiver = try? TextUnarchiver(forReadingFrom: data) else {
+            return .failure(.corruptedArchive)
+        }
+        unarchiver.requiresSecureCoding = true
+        defer {
+            unarchiver.finishDecoding()
+        }
+        let allowed = Self.allowedClassesSnapshot()
+        let decoded = unarchiver.decodeObject(of: allowed, forKey: NSKeyedArchiveRootObjectKey)
+
+        if let err = unarchiver.error {
+            let nsError = err as NSError
+            let combined = nsError.localizedDescription + " " + String(describing: nsError.userInfo["NSDebugDescription"] ?? "")
+            if combined.localizedCaseInsensitiveContains("unexpected class")
+                || combined.localizedCaseInsensitiveContains("does not adopt")
+                || combined.localizedCaseInsensitiveContains("not allowed") {
+                let className = Self.extractQuotedClassName(from: combined) ?? "UnknownClass"
+                return .failure(.unallowedArchiveClass(className: className))
+            }
+            if decoded == nil {
+                if let unallowed = Self.findUnallowedClassName(inArchiveData: data, allowed: allowed) {
+                    return .failure(.unallowedArchiveClass(className: unallowed))
+                }
+                return .failure(.corruptedArchive)
+            }
+        }
+
+        guard let root = decoded else {
+            if let unallowed = Self.findUnallowedClassName(inArchiveData: data, allowed: allowed) {
+                return .failure(.unallowedArchiveClass(className: unallowed))
+            }
+            return .failure(.corruptedArchive)
+        }
+
+        return .success(restoreCoreFoundationObjects(in: root))
+    }
+
+    private static let knownLegacyClassAliases: Set<String> = [
+        "_TtC6BSTextP33_C72E39273DDC44DAA5EC7067D26023719BSCGColor",
+        "BSText.BSCGColor",
+        "YYCGColor",
+        "_TtC6BSTextP33_C72E39273DDC44DAA5EC7067D26023719BSCGImage",
+        "BSText.BSCGImage",
+        "YYCGImage",
+        "YYTextRubyAnnotation",
+        "YYTextRunDelegate"
+    ]
+
+    private static func extractQuotedClassName(from message: String) -> String? {
+        let pattern = "(?:class named|unexpected class|Class)\\s+'([^']+)'"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+            return nil
+        }
+        let range = NSRange(location: 0, length: message.utf16.count)
+        guard let match = regex.firstMatch(in: message, options: [], range: range),
+              match.numberOfRanges >= 2,
+              let swiftRange = Range(match.range(at: 1), in: message) else {
+            return nil
+        }
+        return String(message[swiftRange])
+    }
+
+    private static func findUnallowedClassName(inArchiveData data: Data, allowed: [AnyClass]) -> String? {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let objects = plist["$objects"] as? [Any] else {
+            return nil
+        }
+        var allowedNames = Set<String>()
+        for cls in allowed {
+            let fullName = NSStringFromClass(cls)
+            allowedNames.insert(fullName)
+            if let shortName = fullName.split(separator: ".").last {
+                allowedNames.insert(String(shortName))
+            }
+        }
+        for item in objects {
+            guard let dict = item as? [String: Any],
+                  let className = dict["$classname"] as? String else {
+                continue
+            }
+            if className == "$null"
+                || allowedNames.contains(className)
+                || knownLegacyClassAliases.contains(className)
+                || className.hasPrefix("NS")
+                || className.hasPrefix("UI")
+                || className.hasPrefix("_NS")
+                || className.hasPrefix("_UI") {
+                continue
+            }
+            return className
+        }
+        return nil
+    }
     
     override public class func unarchiveObject(withFile path: String) -> Any? {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {

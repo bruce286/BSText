@@ -8,18 +8,7 @@
 
 import BSTextCore
 import UIKit
-
-package final class UncheckedAttributedStringBox: @unchecked Sendable {
-    package let value: NSAttributedString
-    package init(_ value: NSAttributedString) {
-        self.value = (value.copy() as? NSAttributedString) ?? value
-    }
-}
-
-private final class UncheckedMainThreadReleaseBox: @unchecked Sendable {
-    let objects: [AnyObject]
-    init(_ objects: [AnyObject]) { self.objects = objects }
-}
+import os
 
 package struct RowEdge {
     var head: CGFloat = 0
@@ -43,81 +32,220 @@ package struct RowEdge {
  │ [--------Line9--------]  │  <- Row6
  └──────────────────────────┘
  */
-public class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, @unchecked Sendable {
-    
+public final class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, Sendable {
+
+    private struct Storage {
+        var container: TextContainer?
+        var text: NSAttributedString?
+        var range = NSRange(location: 0, length: 0)
+        var frameSetter: CTFramesetter?
+        var frame: CTFrame?
+        var lines: [TextLine] = []
+        var truncatedLine: TextLine?
+        var attachments: [TextAttachment]?
+        var attachmentRanges: [NSValue]?
+        var attachmentRects: [NSValue]?
+        var attachmentContentsSet: Set<AnyHashable>?
+        var rowCount: Int = 0
+        var visibleRange = NSRange(location: 0, length: 0)
+        var textBoundingRect = CGRect.zero
+        var textBoundingSize = CGSize.zero
+        var containsHighlight = false
+        var needDrawBlockBorder = false
+        var needDrawBackgroundBorder = false
+        var needDrawShadow = false
+        var needDrawUnderline = false
+        var needDrawText = false
+        var needDrawAttachment = false
+        var needDrawInnerShadow = false
+        var needDrawStrikethrough = false
+        var needDrawBorder = false
+        var needTruncation = false
+        var lineRowsIndex: [Int] = []
+        var lineRowsEdge: [RowEdge] = []
+    }
+
+    private let storage = OSAllocatedUnfairLock<Storage>(uncheckedState: Storage())
+
     // MARK: - Text layout attributes
-    
+
     ///=============================================================================
     /// @name Text layout attributes
     ///=============================================================================
-    
+
     ///< The text container
-    @objc public private(set) lazy var container = TextContainer()
+    @objc public private(set) var container: TextContainer {
+        get {
+            storage.withLockUnchecked { s in
+                if let c = s.container { return c }
+                let created = TextContainer()
+                s.container = created
+                return created
+            }
+        }
+        set {
+            storage.withLockUnchecked { $0.container = newValue }
+        }
+    }
     ///< The full text
-    @objc public private(set) var text: NSAttributedString?
+    @objc public private(set) var text: NSAttributedString? {
+        get { storage.withLockUnchecked { $0.text } }
+        set { storage.withLockUnchecked { $0.text = newValue } }
+    }
     ///< The text range in full text
-    @objc public private(set) var range = NSRange(location: 0, length: 0)
+    @objc public private(set) var range: NSRange {
+        get { storage.withLockUnchecked { $0.range } }
+        set { storage.withLockUnchecked { $0.range = newValue } }
+    }
     ///< CTFrameSetter
-    @objc public private(set) lazy var frameSetter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: ""))
+    @objc public private(set) var frameSetter: CTFramesetter {
+        get {
+            storage.withLockUnchecked { s in
+                if let fs = s.frameSetter { return fs }
+                let created = CTFramesetterCreateWithAttributedString(NSAttributedString(string: ""))
+                s.frameSetter = created
+                return created
+            }
+        }
+        set {
+            storage.withLockUnchecked { $0.frameSetter = newValue }
+        }
+    }
     ///< CTFrame
-    @objc public private(set) lazy var frame: CTFrame = {
-        let ctSetter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: ""))
-        let ctFrame = CTFramesetterCreateFrame(ctSetter, TextUtilities.textCFRange(from: NSRange(location: 0, length: 0)), UIBezierPath().cgPath, [:] as CFDictionary)
-        return ctFrame
-    }()
+    @objc public private(set) var frame: CTFrame {
+        get {
+            storage.withLockUnchecked { s in
+                if let f = s.frame { return f }
+                let ctSetter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: ""))
+                let ctFrame = CTFramesetterCreateFrame(ctSetter, TextUtilities.textCFRange(from: NSRange(location: 0, length: 0)), UIBezierPath().cgPath, [:] as CFDictionary)
+                s.frame = ctFrame
+                return ctFrame
+            }
+        }
+        set {
+            storage.withLockUnchecked { $0.frame = newValue }
+        }
+    }
     ///< Array of `TextLine`, no truncated
-    @objc public private(set) lazy var lines: [TextLine] = []
+    @objc public private(set) var lines: [TextLine] {
+        get { storage.withLockUnchecked { $0.lines } }
+        set { storage.withLockUnchecked { $0.lines = newValue } }
+    }
     ///< TextLine with truncated token, or nil
-    @objc public private(set) var truncatedLine: TextLine?
+    @objc public private(set) var truncatedLine: TextLine? {
+        get { storage.withLockUnchecked { $0.truncatedLine } }
+        set { storage.withLockUnchecked { $0.truncatedLine = newValue } }
+    }
     ///< Array of `TextAttachment`
-    @objc public private(set) var attachments: [TextAttachment]?
+    @objc public private(set) var attachments: [TextAttachment]? {
+        get { storage.withLockUnchecked { $0.attachments } }
+        set { storage.withLockUnchecked { $0.attachments = newValue } }
+    }
     ///< Array of NSRange(wrapped by NSValue) in text
-    @objc public private(set) var attachmentRanges: [NSValue]?
+    @objc public private(set) var attachmentRanges: [NSValue]? {
+        get { storage.withLockUnchecked { $0.attachmentRanges } }
+        set { storage.withLockUnchecked { $0.attachmentRanges = newValue } }
+    }
     ///< Array of CGRect(wrapped by NSValue) in container
-    @objc public private(set) var attachmentRects: [NSValue]?
+    @objc public private(set) var attachmentRects: [NSValue]? {
+        get { storage.withLockUnchecked { $0.attachmentRects } }
+        set { storage.withLockUnchecked { $0.attachmentRects = newValue } }
+    }
     ///< Set of Attachment (UIImage/UIView/CALayer)
-    @objc public private(set) var attachmentContentsSet: Set<AnyHashable>?
+    @objc public private(set) var attachmentContentsSet: Set<AnyHashable>? {
+        get { storage.withLockUnchecked { $0.attachmentContentsSet } }
+        set { storage.withLockUnchecked { $0.attachmentContentsSet = newValue } }
+    }
     ///< Number of rows
-    @objc public private(set) var rowCount: Int = 0
+    @objc public private(set) var rowCount: Int {
+        get { storage.withLockUnchecked { $0.rowCount } }
+        set { storage.withLockUnchecked { $0.rowCount = newValue } }
+    }
     ///< Visible text range
-    @objc public private(set) lazy var visibleRange = NSRange(location: 0, length: 0)
+    @objc public private(set) var visibleRange: NSRange {
+        get { storage.withLockUnchecked { $0.visibleRange } }
+        set { storage.withLockUnchecked { $0.visibleRange = newValue } }
+    }
     ///< Bounding rect (glyphs)
-    @objc public private(set) var textBoundingRect = CGRect.zero
+    @objc public private(set) var textBoundingRect: CGRect {
+        get { storage.withLockUnchecked { $0.textBoundingRect } }
+        set { storage.withLockUnchecked { $0.textBoundingRect = newValue } }
+    }
     ///< Bounding size (glyphs and insets, ceil to pixel)
-    @objc public private(set) var textBoundingSize = CGSize.zero
+    @objc public private(set) var textBoundingSize: CGSize {
+        get { storage.withLockUnchecked { $0.textBoundingSize } }
+        set { storage.withLockUnchecked { $0.textBoundingSize = newValue } }
+    }
     ///< Has highlight attribute
-    @objc public private(set) var containsHighlight = false
+    @objc public private(set) var containsHighlight: Bool {
+        get { storage.withLockUnchecked { $0.containsHighlight } }
+        set { storage.withLockUnchecked { $0.containsHighlight = newValue } }
+    }
     ///< Has block border attribute
-    @objc public private(set) var needDrawBlockBorder = false
-    
+    @objc public private(set) var needDrawBlockBorder: Bool {
+        get { storage.withLockUnchecked { $0.needDrawBlockBorder } }
+        set { storage.withLockUnchecked { $0.needDrawBlockBorder = newValue } }
+    }
     ///< Has background border attribute
-    @objc public private(set) var needDrawBackgroundBorder = false
+    @objc public private(set) var needDrawBackgroundBorder: Bool {
+        get { storage.withLockUnchecked { $0.needDrawBackgroundBorder } }
+        set { storage.withLockUnchecked { $0.needDrawBackgroundBorder = newValue } }
+    }
     ///< Has shadow attribute
-    @objc public private(set) var needDrawShadow = false
+    @objc public private(set) var needDrawShadow: Bool {
+        get { storage.withLockUnchecked { $0.needDrawShadow } }
+        set { storage.withLockUnchecked { $0.needDrawShadow = newValue } }
+    }
     ///< Has underline attribute
-    @objc public private(set) var needDrawUnderline = false
+    @objc public private(set) var needDrawUnderline: Bool {
+        get { storage.withLockUnchecked { $0.needDrawUnderline } }
+        set { storage.withLockUnchecked { $0.needDrawUnderline = newValue } }
+    }
     ///< Has visible text
-    @objc public private(set) var needDrawText = false
+    @objc public private(set) var needDrawText: Bool {
+        get { storage.withLockUnchecked { $0.needDrawText } }
+        set { storage.withLockUnchecked { $0.needDrawText = newValue } }
+    }
     ///< Has attachment attribute
-    @objc public private(set) var needDrawAttachment = false
+    @objc public private(set) var needDrawAttachment: Bool {
+        get { storage.withLockUnchecked { $0.needDrawAttachment } }
+        set { storage.withLockUnchecked { $0.needDrawAttachment = newValue } }
+    }
     ///< Has inner shadow attribute
-    @objc public private(set) var needDrawInnerShadow = false
+    @objc public private(set) var needDrawInnerShadow: Bool {
+        get { storage.withLockUnchecked { $0.needDrawInnerShadow } }
+        set { storage.withLockUnchecked { $0.needDrawInnerShadow = newValue } }
+    }
     ///< Has strickthrough attribute
-    @objc public private(set) var needDrawStrikethrough = false
+    @objc public private(set) var needDrawStrikethrough: Bool {
+        get { storage.withLockUnchecked { $0.needDrawStrikethrough } }
+        set { storage.withLockUnchecked { $0.needDrawStrikethrough = newValue } }
+    }
     ///< Has border attribute
-    @objc public private(set) var needDrawBorder = false
+    @objc public private(set) var needDrawBorder: Bool {
+        get { storage.withLockUnchecked { $0.needDrawBorder } }
+        set { storage.withLockUnchecked { $0.needDrawBorder = newValue } }
+    }
     ///< Whether the text does not fit in the container.
-    @objc public private(set) var needTruncation = false
-    
-    package var lineRowsIndex: [Int] = []
+    @objc public private(set) var needTruncation: Bool {
+        get { storage.withLockUnchecked { $0.needTruncation } }
+        set { storage.withLockUnchecked { $0.needTruncation = newValue } }
+    }
+
+    package var lineRowsIndex: [Int] {
+        get { storage.withLockUnchecked { $0.lineRowsIndex } }
+        set { storage.withLockUnchecked { $0.lineRowsIndex = newValue } }
+    }
     ///< top-left origin
-    package var lineRowsEdge: [RowEdge] = []
-    
-    
+    package var lineRowsEdge: [RowEdge] {
+        get { storage.withLockUnchecked { $0.lineRowsEdge } }
+        set { storage.withLockUnchecked { $0.lineRowsEdge = newValue } }
+    }
+
     private override init() {
         super.init()
     }
-    
+
     private convenience init(container: TextContainer) {
         self.init()
         self.container = container
@@ -125,15 +253,16 @@ public class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
 
     deinit {
         guard !Thread.isMainThread else { return }
+        let snapshot = storage.withLockUnchecked { ($0.attachmentContentsSet, $0.attachments) }
         var objectsToRelease: [AnyObject] = []
-        if let contents = attachmentContentsSet {
+        if let contents = snapshot.0 {
             for item in contents {
                 if item is UIView || item is CALayer {
                     objectsToRelease.append(item as AnyObject)
                 }
             }
         }
-        if let atts = attachments {
+        if let atts = snapshot.1 {
             for attachment in atts {
                 if let content = attachment.content, (content is UIView || content is CALayer) {
                     let obj = content as AnyObject
@@ -144,9 +273,9 @@ public class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
             }
         }
         guard !objectsToRelease.isEmpty else { return }
-        let box = UncheckedMainThreadReleaseBox(objectsToRelease)
+        let box = OSAllocatedUnfairLock<[AnyObject]>(uncheckedState: objectsToRelease)
         DispatchQueue.main.async {
-            _ = box.objects
+            _ = box.withLockUnchecked { $0 }
         }
     }
     
@@ -873,24 +1002,29 @@ public class TextLayout: NSObject, NSCoding, NSCopying, NSSecureCoding, @uncheck
         guard let textCopy = text.copy() as? NSAttributedString else {
             return nil
         }
-        return await layoutAsync(container: container, textBox: UncheckedAttributedStringBox(textCopy), range: range)
+        return await layoutAsync(
+            container: container,
+            textBox: OSAllocatedUnfairLock(uncheckedState: textCopy),
+            range: range
+        )
     }
 
-    internal class func layoutAsync(
+    package class func layoutAsync(
         container: TextContainer,
-        textBox: UncheckedAttributedStringBox,
+        textBox: OSAllocatedUnfairLock<NSAttributedString>,
         range: NSRange? = nil
     ) async -> TextLayout? {
         guard !Task.isCancelled else { return nil }
         guard let containerCopy = container.copy() as? TextContainer else {
             return nil
         }
-        let resolvedRange = range ?? NSRange(location: 0, length: textBox.value.length)
+        let resolvedRange = range ?? NSRange(location: 0, length: textBox.withLockUnchecked { $0.length })
         return await Task.detached(priority: .userInitiated) { () -> TextLayout? in
             if Task.isCancelled { return nil }
+            let snapshot = textBox.withLockUnchecked { $0 }
             let layout = BSTextLayoutCache.shared.layout(
                 container: containerCopy,
-                text: textBox.value,
+                text: snapshot,
                 range: resolvedRange
             )
             if Task.isCancelled { return nil }

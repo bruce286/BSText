@@ -9,7 +9,7 @@ import BSTextCore
 import UIKit
 
 /// Immutable shadow configuration that bridges to `TextShadow`.
-public struct BSTextShadowStyle: Equatable, Hashable, @unchecked Sendable {
+public struct BSTextShadowStyle: Equatable, Hashable, Sendable {
     public var color: UIColor?
     public var offset: CGSize
     public var radius: CGFloat
@@ -79,7 +79,7 @@ public struct BSTextShadowStyle: Equatable, Hashable, @unchecked Sendable {
 }
 
 /// Immutable underline/strikethrough configuration that bridges to `TextDecoration`.
-public struct BSTextDecorationStyle: Equatable, Hashable, @unchecked Sendable {
+public struct BSTextDecorationStyle: Equatable, Hashable, Sendable {
     public var style: BSTextLineStyleOptions
     public var width: CGFloat?
     public var color: UIColor?
@@ -117,7 +117,7 @@ public struct BSTextDecorationStyle: Equatable, Hashable, @unchecked Sendable {
 }
 
 /// Immutable border/pill background configuration that bridges to `TextBorder`.
-public struct BSTextBorderStyle: Equatable, Hashable, @unchecked Sendable {
+public struct BSTextBorderStyle: Equatable, Hashable, Sendable {
     public var lineStyle: BSTextLineStyleOptions
     public var strokeWidth: CGFloat
     public var strokeColor: UIColor?

@@ -8,6 +8,7 @@
 
 import BSTextCore
 import UIKit
+import os
 
 private let BSLabelGetReleaseQueue = DispatchQueue.global(qos: .default)
 
@@ -56,6 +57,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
                 return
             }
             _text = newValue
+            _document = nil
             _unscaledTextForDynamicType = nil
             let needAddAttributes = (innerText.length == 0 && (text?.utf16.count ?? 0) > 0)
             innerText.replaceCharacters(in: NSRange(location: 0, length: innerText.length), with: text != nil ? text! : "")
@@ -288,6 +290,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             if _attributedText == nil && newValue == nil {
                 return
             }
+            _document = nil
             _unscaledTextForDynamicType = nil
             if let n = newValue, n.length > 0 {
                 innerText = NSMutableAttributedString(attributedString: n)
@@ -444,6 +447,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
      */
     @objc open var textLayout: TextLayout? {
         set {
+            _document = nil
             innerLayout = newValue
             shrinkInnerLayout = nil
             
@@ -785,6 +789,174 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
      
      */
 
+    private var _document: BSTextDocument?
+    /**
+     Cross-platform value-type document (RFC-02). Setting this renders via
+     `toNSAttributedString(traitCollection:)` without embedding `UIView` or closures.
+     */
+    open var document: BSTextDocument? {
+        get {
+            if let doc = _document {
+                return doc
+            }
+            guard let attr = _attributedText else { return nil }
+            return BSTextDocument(nsAttributedString: attr)
+        }
+        set {
+            if _document == newValue {
+                return
+            }
+            let oldIDs = Set(_document?.attachments.keys.map { $0 } ?? [])
+            let newIDs = Set(newValue?.attachments.keys.map { $0 } ?? [])
+            let removedIDs = oldIDs.subtracting(newIDs)
+            if !removedIDs.isEmpty {
+                for id in removedIDs {
+                    if let view = _mountedProviderViews.removeValue(forKey: id) {
+                        attachmentViewProvider?.recycleView(view, for: id)
+                        if view.superview === self {
+                            view.removeFromSuperview()
+                        }
+                    }
+                }
+            }
+            if let doc = newValue {
+                attributedText = doc.toNSAttributedString(traitCollection: traitCollection)
+                _document = doc
+            } else {
+                _recycleAllProviderViews()
+                attributedText = nil
+                _document = nil
+            }
+        }
+    }
+
+    /**
+     Main-actor provider that creates, updates, and recycles `UIView` instances for `.bsAttachmentSpec` entries.
+     Views are never stored inside `BSTextDocument`, `NSAttributedString`, or `TextLayout`.
+     */
+    public weak var attachmentViewProvider: (any BSAttachmentViewProvider)? {
+        didSet {
+            if oldValue !== attachmentViewProvider {
+                for (id, view) in _mountedProviderViews {
+                    oldValue?.recycleView(view, for: id)
+                    if view.superview === self {
+                        view.removeFromSuperview()
+                    }
+                }
+                _mountedProviderViews.removeAll()
+                _syncAttachmentProviderViews()
+            }
+        }
+    }
+
+    /**
+     Unified value-type highlight action callback triggered on tap or long-press of `.bsHighlightSpec` ranges.
+     */
+    public var onAction: ((BSHighlightAction, BSHighlightContext) -> Void)?
+
+    private var _mountedProviderViews = [BSAttachmentID: UIView]()
+
+    private func _recycleAllProviderViews() {
+        for (id, view) in _mountedProviderViews {
+            attachmentViewProvider?.recycleView(view, for: id)
+            if view.superview === self {
+                view.removeFromSuperview()
+            }
+        }
+        _mountedProviderViews.removeAll()
+    }
+
+    private func _syncAttachmentProviderViews(using targetLayout: TextLayout? = nil) {
+        guard let provider = attachmentViewProvider,
+              let layout = targetLayout ?? _innerLayout() else {
+            _recycleAllProviderViews()
+            return
+        }
+
+        let sourceText = layout.text ?? innerText
+        let fullRange = NSRange(location: 0, length: sourceText.length)
+        guard fullRange.length > 0 else {
+            _recycleAllProviderViews()
+            return
+        }
+
+        var seenIDs = Set<BSAttachmentID>()
+        let size = layer.bounds.size
+        let boundingSize = layout.textBoundingSize
+        var offset = CGPoint.zero
+        if textVerticalAlignment == .center {
+            if layout.container.isVerticalForm {
+                offset.x = -(size.width - boundingSize.width) * 0.5
+            } else {
+                offset.y = (size.height - boundingSize.height) * 0.5
+            }
+        } else if textVerticalAlignment == .bottom {
+            if layout.container.isVerticalForm {
+                offset.x = -(size.width - boundingSize.width)
+            } else {
+                offset.y = size.height - boundingSize.height
+            }
+        }
+        offset = TextUtilities.TextCGPoint(pixelRound: offset)
+
+        sourceText.enumerateAttribute(.bsAttachmentSpec, in: fullRange, options: []) { value, range, _ in
+            guard let spec = value as? BSAttachmentSpec else { return }
+            seenIDs.insert(spec.id)
+            let rawRect = layout.rect(for: TextRange(range: range))
+            let viewRect: CGRect
+            if rawRect.isNull {
+                viewRect = .zero
+            } else {
+                viewRect = rawRect.offsetBy(dx: offset.x, dy: offset.y)
+            }
+            let view: UIView
+            if let existing = _mountedProviderViews[spec.id] {
+                provider.updateView(existing, for: spec)
+                view = existing
+            } else {
+                view = provider.makeView(for: spec)
+                _mountedProviderViews[spec.id] = view
+            }
+            if view.superview !== self {
+                addSubview(view)
+            }
+            view.frame = viewRect
+        }
+
+        let staleIDs = _mountedProviderViews.keys.filter { !seenIDs.contains($0) }
+        for id in staleIDs {
+            if let view = _mountedProviderViews.removeValue(forKey: id) {
+                provider.recycleView(view, for: id)
+                if view.superview === self {
+                    view.removeFromSuperview()
+                }
+            }
+        }
+    }
+
+    private func _dispatchHighlightAction(trigger: BSHighlightContext.Trigger, at range: NSRange, rect: CGRect) -> Bool {
+        let sourceText = innerLayout?.text ?? innerText
+        guard range.location != NSNotFound,
+              range.location >= 0,
+              range.length >= 0,
+              range.location + range.length <= sourceText.length else {
+            return false
+        }
+        guard let spec = sourceText.attribute(.bsHighlightSpec, at: range.location, effectiveRange: nil) as? BSHighlightSpec else {
+            return false
+        }
+        let substring = (sourceText.string as NSString).substring(with: range)
+        let context = BSHighlightContext(
+            documentRange: BSTextUTF16Range(range),
+            rect: rect,
+            substring: substring,
+            trigger: trigger,
+            userInfo: nil
+        )
+        onAction?(spec.action, context)
+        return onAction != nil
+    }
+
     private lazy var innerText = NSMutableAttributedString() ///< nonnull
     package var innerLayout: TextLayout?
     package var _expandState: AnyObject?
@@ -798,7 +970,11 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     private var highlightLayout: TextLayout? ///< when _state.showingHighlight=YES, this layout should be displayed
     private var shrinkInnerLayout: TextLayout?
     private var shrinkHighlightLayout: TextLayout?
-    private nonisolated(unsafe) var longPressTimer: Timer?
+    private let longPressTimerStorage = OSAllocatedUnfairLock<Timer?>(uncheckedState: nil)
+    private var longPressTimer: Timer? {
+        get { longPressTimerStorage.withLockUnchecked { $0 } }
+        set { longPressTimerStorage.withLockUnchecked { $0 = newValue } }
+    }
     private var touchBeganPoint = CGPoint.zero
     
     private lazy var state = State()
@@ -849,10 +1025,9 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         let oldShrink = shrinkInnerLayout
         innerLayout = nil
         shrinkInnerLayout = nil
-        let box = LayoutReleaseBox(layout: oldLayout, shrinkLayout: oldShrink)
+        let box = OSAllocatedUnfairLock<(TextLayout?, TextLayout?)>(uncheckedState: (oldLayout, oldShrink))
         DispatchQueue.main.async {
-            _ = box.layout
-            _ = box.shrinkLayout
+            _ = box.withLockUnchecked { $0 }
         }
     }
     
@@ -888,9 +1063,14 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     
     private func _startLongPressTimer() {
         longPressTimer?.invalidate()
-        
-        longPressTimer = Timer.bs_scheduledTimer(with: kLongPressMinimumDuration, target: self, selector: #selector(self._trackDidLongPress), userInfo: nil, repeats: false)
-        RunLoop.current.add(longPressTimer!, forMode: .common)
+
+        let timer = Timer(timeInterval: kLongPressMinimumDuration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?._trackDidLongPress()
+            }
+        }
+        longPressTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
     
     private func _endLongPressTimer() {
@@ -916,14 +1096,17 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             textLongPressAction?(self, innerText, range, rect)
         }
         if (highlight != nil) {
+            let start = TextPosition.position(with: highlightRange.location)
+            let end = TextPosition.position(with: highlightRange.location + highlightRange.length, affinity: TextAffinity.backward)
+            let range = TextRange.range(with: start, end: end)
+            var rect: CGRect = innerLayout!.rect(for: range)
+            rect = _convertRect(fromLayout: rect)
+            let didDispatch = _dispatchHighlightAction(trigger: .longPress, at: highlightRange, rect: rect)
             let longPressAction: TextAction? = (highlight!.longPressAction != nil) ? highlight!.longPressAction : highlightLongPressAction
-            if longPressAction != nil {
-                let start = TextPosition.position(with: highlightRange.location)
-                let end = TextPosition.position(with: highlightRange.location + highlightRange.length, affinity: TextAffinity.backward)
-                let range = TextRange.range(with: start, end: end)
-                var rect: CGRect = innerLayout!.rect(for: range)
-                rect = _convertRect(fromLayout: rect)
-                longPressAction!(self, innerText, highlightRange, rect)
+            if let longPressAction = longPressAction {
+                longPressAction(self, innerText, highlightRange, rect)
+            }
+            if didDispatch || longPressAction != nil {
                 _removeHighlight(animated: true)
                 state.trackingTouch = false
             }
@@ -1046,12 +1229,13 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
                 touchMoved: state.touchMoved,
                 touchStillInsideHighlight: touchStillInsideHighlight
             ) {
+                let start = TextPosition.position(with: highlightRange.location)
+                let end = TextPosition.position(with: highlightRange.location + highlightRange.length, affinity: .backward)
+                let range = TextRange.range(with: start, end: end)
+                var rect: CGRect = innerLayout!.rect(for: range)
+                rect = _convertRect(fromLayout: rect)
+                _ = _dispatchHighlightAction(trigger: .tap, at: highlightRange, rect: rect)
                 if let tapAction = highlight?.tapAction != nil ? highlight!.tapAction : highlightTapAction {
-                    let start = TextPosition.position(with: highlightRange.location)
-                    let end = TextPosition.position(with: highlightRange.location + highlightRange.length, affinity: .backward)
-                    let range = TextRange.range(with: start, end: end)
-                    var rect: CGRect = innerLayout!.rect(for: range)
-                    rect = _convertRect(fromLayout: rect)
                     tapAction(self, innerText, highlightRange, rect)
                 }
             }
@@ -1190,28 +1374,14 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         _updateOuterLineBreakMode()
     }
     
-    private final class ReleaseBox: @unchecked Sendable {
-        let value: AnyObject
-        init(_ value: AnyObject) { self.value = value }
-    }
-
-    private final class LayoutReleaseBox: @unchecked Sendable {
-        let layout: TextLayout?
-        let shrinkLayout: TextLayout?
-        init(layout: TextLayout?, shrinkLayout: TextLayout?) {
-            self.layout = layout
-            self.shrinkLayout = shrinkLayout
-        }
-    }
-    
     private func _clearContents() {
         guard let image = layer.contents as AnyObject? else {
             return
         }
         layer.contents = nil
-        let box = ReleaseBox(image)
+        let box = OSAllocatedUnfairLock<AnyObject>(uncheckedState: image)
         BSLabelGetReleaseQueue.async {
-            _ = box.value
+            _ = box.withLockUnchecked { $0 }
         }
     }
     
@@ -1345,15 +1515,19 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     
     deinit {
         TextDebugOption.remove(self)
-        longPressTimer?.invalidate()
+        longPressTimerStorage.withLockUnchecked { timer in
+            timer?.invalidate()
+            timer = nil
+        }
     }
-    
+
     /// Prepares the label for reuse in a cell.
     /// Call this method when the label is being reused in a table view or collection view cell.
     open func prepareForReuse() {
         // Cancel any pending async display operations without permanently disabling async display.
         (layer as? TextAsyncLayer)?.cancelAsyncDisplay()
         _clearContents()
+        _recycleAllProviderViews()
         for view in attachmentViews {
             if view.superview == self {
                 view.removeFromSuperview()
@@ -1366,6 +1540,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         }
         attachmentViews.removeAll()
         attachmentLayers.removeAll()
+        _document = nil
         innerLayout = nil
         shrinkInnerLayout = nil
         highlightLayout = nil
@@ -1510,17 +1685,44 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         return attachmentLabel
     }
     
-    /// Exposes interactive `TextHighlight` ranges as VoiceOver custom actions.
+    /// Exposes interactive `TextHighlight` and `BSHighlightSpec` ranges as VoiceOver custom actions.
     override open var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
         get {
             let sourceText = innerLayout?.text ?? innerText
             guard sourceText.length > 0 else { return super.accessibilityCustomActions }
             var actions = super.accessibilityCustomActions ?? []
+            var specHandledRanges: [NSRange] = []
             let fullRange = NSRange(location: 0, length: sourceText.length)
+            if self.onAction != nil {
+                sourceText.enumerateAttribute(.bsHighlightSpec, in: fullRange, options: []) { [weak self] value, range, _ in
+                    guard let self = self,
+                          let spec = value as? BSHighlightSpec else {
+                        return
+                    }
+                    let title: String?
+                    if let explicit = spec.accessibilityLabel, !explicit.isEmpty {
+                        title = explicit
+                    } else {
+                        let raw = (sourceText.string as NSString).substring(with: range)
+                            .replacingOccurrences(of: "\u{FFFC}", with: "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        title = raw.isEmpty ? nil : raw
+                    }
+                    guard let resolvedTitle = title else { return }
+                    specHandledRanges.append(range)
+                    let custom = UIAccessibilityCustomAction(name: resolvedTitle) { [weak self] _ in
+                        guard let self = self else { return false }
+                        let rect = self.innerLayout?.rect(for: TextRange.range(with: range)) ?? self.bounds
+                        return self._dispatchHighlightAction(trigger: .tap, at: range, rect: rect)
+                    }
+                    actions.append(custom)
+                }
+            }
             sourceText.enumerateAttribute(.bsHighlight, in: fullRange, options: []) { [weak self] value, range, _ in
                 guard let self = self,
                       let highlight = value as? TextHighlight,
                       let action = highlight.tapAction ?? self.highlightTapAction,
+                      !specHandledRanges.contains(where: { NSEqualRanges($0, range) }),
                       let title = self._accessibleHighlightTitle(for: highlight, in: sourceText, range: range) else {
                     return
                 }
@@ -1552,17 +1754,30 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             sourceText.enumerateAttribute(.bsHighlight, in: fullRange, options: []) { value, range, _ in
                 let rawRect = self.innerLayout?.rect(for: TextRange.range(with: range)) ?? self.bounds
                 let frameInContainer = self.innerLayout != nil ? self._convertRect(fromLayout: rawRect) : rawRect
+                let spec = range.location < sourceText.length
+                    ? sourceText.attribute(.bsHighlightSpec, at: range.location, effectiveRange: nil) as? BSHighlightSpec
+                    : nil
+                let hasSpecAction = spec != nil && self.onAction != nil
                 if let highlight = value as? TextHighlight {
                     let action = highlight.tapAction ?? self.highlightTapAction
-                    let title = self._accessibleHighlightTitle(for: highlight, in: sourceText, range: range)
+                    let title: String?
+                    if let explicit = spec?.accessibilityLabel, !explicit.isEmpty {
+                        title = explicit
+                    } else {
+                        title = self._accessibleHighlightTitle(for: highlight, in: sourceText, range: range)
+                    }
                     let element = BSTextHighlightAccessibilityElement(accessibilityContainer: self) { [weak self] in
-                        guard let self = self, let action = action else { return false }
+                        guard let self = self else { return false }
                         let rect = self.innerLayout?.rect(for: TextRange.range(with: range)) ?? self.bounds
-                        action(self, sourceText, range, rect)
-                        return true
+                        let didDispatch = self._dispatchHighlightAction(trigger: .tap, at: range, rect: rect)
+                        if let action = action {
+                            action(self, sourceText, range, rect)
+                            return true
+                        }
+                        return didDispatch
                     }
                     element.accessibilityLabel = title
-                    element.accessibilityTraits = action != nil ? .link : .staticText
+                    element.accessibilityTraits = (action != nil || hasSpecAction) ? .link : .staticText
                     element.accessibilityFrameInContainerSpace = frameInContainer.isNull ? self.bounds : frameInContainer
                     elements.append(element)
                 } else {
@@ -1738,18 +1953,15 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
     }
     
     // MARK: - TextAsyncLayerDelegate
-    
-    private final class AsyncDisplayLayoutBox: @unchecked Sendable {
+
+    private struct AsyncDisplayLayoutState {
         var layout: TextLayout?
         var shrinkLayout: TextLayout?
         var layoutUpdated = false
-        init(layout: TextLayout?) {
-            self.layout = layout
-        }
     }
-    
+
     public func newAsyncDisplayTask() -> TextAsyncLayerDisplayTask? {
-        
+
         // capture current context
         let contentsNeedFade_ = state.contentsNeedFade
         var text_: NSAttributedString = innerText
@@ -1757,26 +1969,29 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
         let verticalAlignment_: TextVerticalAlignment = textVerticalAlignment
         let debug_: TextDebugOption? = debugOption?.copy() as? TextDebugOption
         let traits_: UITraitCollection = traitCollection
-        
+
         let layoutNeedUpdate_ = state.layoutNeedUpdate
         let fadeForAsync_: Bool = displaysAsynchronously && fadeOnAsynchronouslyDisplay
         let initialLayout: TextLayout? = (state.showingHighlight && (highlightLayout != nil)) ? _highlightLayout() : _innerLayout()
-        let box = AsyncDisplayLayoutBox(layout: initialLayout)
+        let box = OSAllocatedUnfairLock<AsyncDisplayLayoutState>(
+            uncheckedState: AsyncDisplayLayoutState(layout: initialLayout)
+        )
         if layoutNeedUpdate_ {
             text_ = (text_.copy() as? NSAttributedString) ?? text_
             container_ = container_?.copy() as? TextContainer
         }
-        
+        let textBox = OSAllocatedUnfairLock<NSAttributedString>(uncheckedState: text_)
+
         // create display task
         let task = TextAsyncLayerDisplayTask()
-        
+
         task.willDisplay = { [weak self] layer in
             layer?.removeAnimation(forKey: "contents")
             guard let self = self else { return }
-            
+
             // If the attachment is not in new layout, or we don't know the new layout currently,
             // the attachment should be removed.
-            let currentLayout = box.layout
+            let currentLayout = box.withLockUnchecked { $0.layout }
             for view: UIView in self.attachmentViews {
                 if layoutNeedUpdate_ || !(currentLayout?.attachmentContentsSet?.contains(view) ?? false) {
                     if view.superview == self {
@@ -1794,28 +2009,31 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
             self.attachmentViews.removeAll()
             self.attachmentLayers.removeAll()
         }
-        
+
         task.display = { context, size, isCancelled in
             if isCancelled() {
                 return
             }
-            guard text_.length > 0 else {
+            let drawText = textBox.withLockUnchecked { $0 }
+            guard drawText.length > 0 else {
                 return
             }
-            
-            var drawLayout: TextLayout? = box.layout
+
+            var drawLayout: TextLayout? = box.withLockUnchecked { $0.layout }
             if layoutNeedUpdate_ {
-                let newLayout = TextLayout(container: container_, text: text_)
+                let newLayout = TextLayout(container: container_, text: drawText)
                 let newShrinkLayout = BSLabel._shrinkLayout(with: newLayout)
                 if isCancelled() {
                     return
                 }
-                box.layout = newLayout
-                box.shrinkLayout = newShrinkLayout
-                box.layoutUpdated = true
+                box.withLockUnchecked { state in
+                    state.layout = newLayout
+                    state.shrinkLayout = newShrinkLayout
+                    state.layoutUpdated = true
+                }
                 drawLayout = (newShrinkLayout != nil) ? newShrinkLayout : newLayout
             }
-            
+
             let boundingSize: CGSize = drawLayout?.textBoundingSize ?? .zero
             var point = CGPoint.zero
             if verticalAlignment_ == TextVerticalAlignment.center {
@@ -1836,11 +2054,12 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
                 drawLayout?.draw(in: context, size: size, point: point, view: nil, layer: nil, debug: debug_, cancel: isCancelled)
             }
         }
-        
+
         task.didDisplay = { [weak self] layer, finished in
-            var drawLayout = box.layout
-            if box.layoutUpdated && (box.shrinkLayout != nil) {
-                drawLayout = box.shrinkLayout
+            let snapshot = box.withLockUnchecked { $0 }
+            var drawLayout = snapshot.layout
+            if snapshot.layoutUpdated && (snapshot.shrinkLayout != nil) {
+                drawLayout = snapshot.shrinkLayout
             }
             if !finished {
                 // If the display task is cancelled, we should clear the attachments.
@@ -1858,16 +2077,16 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
                 return
             }
             layer.removeAnimation(forKey: "contents")
-            
+
             guard let view = self, layer.delegate === view else {
                 return
             }
-            if view.state.layoutNeedUpdate && box.layoutUpdated {
-                view.innerLayout = box.layout
-                view.shrinkInnerLayout = box.shrinkLayout
+            if view.state.layoutNeedUpdate && snapshot.layoutUpdated {
+                view.innerLayout = snapshot.layout
+                view.shrinkInnerLayout = snapshot.shrinkLayout
                 view.state.layoutNeedUpdate = false
             }
-            
+
             let size = layer.bounds.size
             let boundingSize: CGSize = drawLayout?.textBoundingSize ?? .zero
             var point = CGPoint.zero
@@ -1893,6 +2112,7 @@ open class BSLabel: UIView, TextDebugTarget, TextAsyncLayerDelegate, NSSecureCod
                     view.attachmentLayers.append(contentLayer)
                 }
             }
+            view._syncAttachmentProviderViews(using: drawLayout)
             
             if contentsNeedFade_ {
                 let transition = CATransition()

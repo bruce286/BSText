@@ -7,6 +7,7 @@
 //
 
 import UIKit
+import os
 import BSTextCore
 import BSTextRender
 
@@ -243,8 +244,19 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
     @objc public private(set) var startGrabber = SelectionGrabber()
     @objc public private(set) var endGrabber = SelectionGrabber()
     
-    private nonisolated(unsafe) var caretTimer: Timer?
-    private nonisolated(unsafe) var blinkStartWorkItem: DispatchWorkItem?
+    private struct BlinkState {
+        var caretTimer: Timer?
+        var blinkStartWorkItem: DispatchWorkItem?
+    }
+    private let blinkStateLock = OSAllocatedUnfairLock(uncheckedState: BlinkState())
+    private var caretTimer: Timer? {
+        get { blinkStateLock.withLockUnchecked { $0.caretTimer } }
+        set { blinkStateLock.withLockUnchecked { $0.caretTimer = newValue } }
+    }
+    private var blinkStartWorkItem: DispatchWorkItem? {
+        get { blinkStateLock.withLockUnchecked { $0.blinkStartWorkItem } }
+        set { blinkStateLock.withLockUnchecked { $0.blinkStartWorkItem = newValue } }
+    }
     private lazy var markViews: [UIView] = []
     
     override init(frame: CGRect) {
@@ -267,8 +279,15 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
     }
     
     deinit {
-        blinkStartWorkItem?.cancel()
-        caretTimer?.invalidate()
+        let (workItem, timer) = blinkStateLock.withLockUnchecked { state -> (DispatchWorkItem?, Timer?) in
+            defer {
+                state.blinkStartWorkItem = nil
+                state.caretTimer = nil
+            }
+            return (state.blinkStartWorkItem, state.caretTimer)
+        }
+        workItem?.cancel()
+        timer?.invalidate()
     }
     
     private func _cancelPendingBlinkStart() {
@@ -290,8 +309,13 @@ fileprivate let kTouchDotExtend: CGFloat = 7.0
         caretTimer?.invalidate()
         caretTimer = nil
         if caretVisible && !UIAccessibility.isReduceMotionEnabled {
-            caretTimer = Timer.bs_scheduledTimer(with: kBlinkDuration, target: self, selector: #selector(self._doBlink), userInfo: nil, repeats: true)
-            RunLoop.current.add(caretTimer!, forMode: .default)
+            let timer = Timer(timeInterval: kBlinkDuration, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?._doBlink()
+                }
+            }
+            caretTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         } else {
             caretView.alpha = 1
         }

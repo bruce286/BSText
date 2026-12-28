@@ -7,15 +7,26 @@
 //
 
 import Foundation
+import os
 
 /// Represents the minimal attributed-string transformation between two editor checkpoints.
-public struct BSTextUndoDelta: @unchecked Sendable {
+public struct BSTextUndoDelta: Sendable {
+    private struct Substrings {
+        let old: NSAttributedString
+        let new: NSAttributedString
+    }
+
     /// Range in the `before` attributed string that was replaced.
     public let range: NSRange
+    private let _substrings: OSAllocatedUnfairLock<Substrings>
     /// Original substring removed from `range`.
-    public let oldSubstring: NSAttributedString
+    public var oldSubstring: NSAttributedString {
+        _substrings.withLockUnchecked { ($0.old.copy() as? NSAttributedString) ?? $0.old }
+    }
     /// New substring inserted into `range`.
-    public let newSubstring: NSAttributedString
+    public var newSubstring: NSAttributedString {
+        _substrings.withLockUnchecked { ($0.new.copy() as? NSAttributedString) ?? $0.new }
+    }
     /// Caret/selection range before the edit.
     public let beforeSelectedRange: NSRange
     /// Caret/selection range after the edit.
@@ -29,8 +40,9 @@ public struct BSTextUndoDelta: @unchecked Sendable {
         afterSelectedRange: NSRange
     ) {
         self.range = range
-        self.oldSubstring = (oldSubstring.copy() as? NSAttributedString) ?? oldSubstring
-        self.newSubstring = (newSubstring.copy() as? NSAttributedString) ?? newSubstring
+        let oldCopy = (oldSubstring.copy() as? NSAttributedString) ?? oldSubstring
+        let newCopy = (newSubstring.copy() as? NSAttributedString) ?? newSubstring
+        self._substrings = OSAllocatedUnfairLock(uncheckedState: Substrings(old: oldCopy, new: newCopy))
         self.beforeSelectedRange = beforeSelectedRange
         self.afterSelectedRange = afterSelectedRange
     }

@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import CoreText
+import os
 import SwiftUI
 @testable import BSTextCore
 @testable import BSTextRender
@@ -104,20 +105,15 @@ private final class AsyncLayerSentinelSpyDelegate: NSObject, TextAsyncLayerDeleg
     }
 }
 
-private final class ThreadSafeFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
+private final class ThreadSafeFlag: Sendable {
+    private let state = OSAllocatedUnfairLock<Bool>(initialState: false)
 
     func set(_ newValue: Bool) {
-        lock.lock()
-        value = newValue
-        lock.unlock()
+        state.withLock { $0 = newValue }
     }
 
     func get() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
+        state.withLock { $0 }
     }
 }
 
@@ -341,7 +337,11 @@ final class BSTextPhase1HardeningTests: XCTestCase {
         do {
             final class LayoutHolder: @unchecked Sendable {
                 var layout: TextLayout?
-                init(_ layout: TextLayout?) { self.layout = layout }
+                weak var weakLayout: TextLayout?
+                init(_ layout: TextLayout?) {
+                    self.layout = layout
+                    self.weakLayout = layout
+                }
             }
             let exp = expectation(description: "Background TextLayout release")
             weak var weakView: MainThreadDeinitSpyView?
@@ -358,7 +358,6 @@ final class BSTextPhase1HardeningTests: XCTestCase {
                 return TextLayout(containerSize: CGSize(width: 100, height: 40), text: attr)
             })
             XCTAssertTrue(holder.layout != nil)
-            weak var weakLayout: TextLayout? = holder.layout
             let releasedOnBackground = ThreadSafeFlag()
             DispatchQueue.global(qos: .userInitiated).async {
                 autoreleasepool {
@@ -377,7 +376,7 @@ final class BSTextPhase1HardeningTests: XCTestCase {
             DispatchQueue.main.async { drainExp.fulfill() }
             wait(for: [drainExp], timeout: 1.0)
             XCTAssertTrue(releasedOnBackground.get(), "Expected holder.layout release to execute off main thread")
-            XCTAssertTrue(weakLayout == nil, "TextLayout should have deallocated after background release")
+            XCTAssertTrue(holder.weakLayout == nil, "TextLayout should have deallocated after background release")
             XCTAssertTrue(weakView == nil, "UIView attachment should be released with zero CoreText retention leak")
             XCTAssertEqual(recorder.backgroundCount, 0, "UIView attachment must never deinitialize off the main thread")
             XCTAssertEqual(recorder.count, 1)

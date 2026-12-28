@@ -8,85 +8,51 @@
 
 import Foundation
 import UIKit
+import os
 
 /// Proxy that breaks retain cycles for Timer and CADisplayLink without mutating class method tables.
 @available(*, deprecated, message: "Deprecated in BSText 3.0; scheduled for removal in 3.1")
-public class WeakTimerProxy: NSObject, @unchecked Sendable {
-    
-    private let lock = NSLock()
-    private weak var _target: NSObjectProtocol?
-    private var _sel: Selector?
-    private weak var _timer: Timer?
-    private weak var _displayLink: CADisplayLink?
+public final class WeakTimerProxy: NSObject, Sendable {
+
+    private struct State {
+        weak var target: NSObjectProtocol?
+        var sel: Selector?
+        weak var timer: Timer?
+        weak var displayLink: CADisplayLink?
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
 
     weak var target: NSObjectProtocol? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _target
-        }
-        set {
-            lock.lock()
-            _target = newValue
-            lock.unlock()
-        }
+        get { state.withLockUnchecked { $0.target } }
+        set { state.withLockUnchecked { $0.target = newValue } }
     }
 
     var sel: Selector? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _sel
-        }
-        set {
-            lock.lock()
-            _sel = newValue
-            lock.unlock()
-        }
+        get { state.withLockUnchecked { $0.sel } }
+        set { state.withLockUnchecked { $0.sel = newValue } }
     }
 
     public weak var timer: Timer? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _timer
-        }
-        set {
-            lock.lock()
-            _timer = newValue
-            lock.unlock()
-        }
+        get { state.withLockUnchecked { $0.timer } }
+        set { state.withLockUnchecked { $0.timer = newValue } }
     }
 
     public weak var displayLink: CADisplayLink? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _displayLink
-        }
-        set {
-            lock.lock()
-            _displayLink = newValue
-            lock.unlock()
-        }
+        get { state.withLockUnchecked { $0.displayLink } }
+        set { state.withLockUnchecked { $0.displayLink = newValue } }
     }
-    
+
     public required init(target: NSObjectProtocol?, sel: Selector?) {
-        self._target = target
-        self._sel = sel
+        self.state = OSAllocatedUnfairLock(uncheckedState: State(target: target, sel: sel, timer: nil, displayLink: nil))
         super.init()
     }
-    
+
     @objc func fire(_ sender: Any) {
-        lock.lock()
-        let currentTarget = _target
-        let currentSel = _sel
-        let currentTimer = _timer
-        let currentDisplayLink = _displayLink
-        lock.unlock()
-        guard let target = currentTarget, let sel = currentSel, target.responds(to: sel) else {
-            currentTimer?.invalidate()
-            currentDisplayLink?.invalidate()
+        let snapshot = state.withLockUnchecked { $0 }
+        guard let target = snapshot.target, let sel = snapshot.sel, target.responds(to: sel) else {
+            snapshot.timer?.invalidate()
+            snapshot.displayLink?.invalidate()
             return
         }
         let colonCount = NSStringFromSelector(sel).reduce(0) { $1 == ":" ? $0 + 1 : $0 }
@@ -97,22 +63,18 @@ public class WeakTimerProxy: NSObject, @unchecked Sendable {
             _ = target.perform(sel, with: sender)
         default:
             assertionFailure("WeakTimerProxy only supports 0- or 1-argument selectors, got \(NSStringFromSelector(sel))")
-            currentTimer?.invalidate()
-            currentDisplayLink?.invalidate()
+            snapshot.timer?.invalidate()
+            snapshot.displayLink?.invalidate()
         }
     }
-    
+
     override public func forwardingTarget(for aSelector: Selector!) -> Any? {
-        lock.lock()
-        let currentTarget = _target
-        let currentTimer = _timer
-        let currentDisplayLink = _displayLink
-        lock.unlock()
-        if let target = currentTarget, target.responds(to: aSelector) {
+        let snapshot = state.withLockUnchecked { $0 }
+        if let target = snapshot.target, target.responds(to: aSelector) {
             return target
         }
-        currentTimer?.invalidate()
-        currentDisplayLink?.invalidate()
+        snapshot.timer?.invalidate()
+        snapshot.displayLink?.invalidate()
         return nil
     }
 }

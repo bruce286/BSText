@@ -7,6 +7,7 @@
 //
 
 import UIKit
+import os
 import BSTextCore
 import BSTextRender
 
@@ -16,7 +17,11 @@ import BSTextRender
 @MainActor
 fileprivate class TextKeyboardViewFrameObserver: NSObject {
     
-    nonisolated(unsafe) private var keyboardView: UIView?
+    private let keyboardViewLock = OSAllocatedUnfairLock<UIView?>(uncheckedState: nil)
+    private var keyboardView: UIView? {
+        get { keyboardViewLock.withLockUnchecked { $0 } }
+        set { keyboardViewLock.withLockUnchecked { $0 = newValue } }
+    }
     @objc public var notifyBlock: ((_ keyboard: UIView?) -> Void)?
     
     @objc(addToKeyboardView:) public func addTo(keyboardView: UIView?) {
@@ -61,11 +66,14 @@ fileprivate class TextKeyboardViewFrameObserver: NSObject {
     }
     
     deinit {
-        keyboardView?.removeObserver(self, forKeyPath: "frame")
-        keyboardView?.removeObserver(self, forKeyPath: "center")
-        keyboardView?.removeObserver(self, forKeyPath: "bounds")
-        keyboardView?.removeObserver(self, forKeyPath: "transform")
-        keyboardView = nil
+        let view = keyboardViewLock.withLockUnchecked { current -> UIView? in
+            defer { current = nil }
+            return current
+        }
+        view?.removeObserver(self, forKeyPath: "frame")
+        view?.removeObserver(self, forKeyPath: "center")
+        view?.removeObserver(self, forKeyPath: "bounds")
+        view?.removeObserver(self, forKeyPath: "transform")
     }
     
     nonisolated override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {

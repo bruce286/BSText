@@ -8,11 +8,10 @@
 
 import BSTextCore
 import UIKit
-import os.lock
+import os
 
-private final class RenderQueueSelector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var counter: UInt32 = 0
+private final class RenderQueueSelector: Sendable {
+    private let counter = BSTextAtomicInt32(0)
     private let queues: [DispatchQueue]
 
     init() {
@@ -26,11 +25,9 @@ private final class RenderQueueSelector: @unchecked Sendable {
     }
 
     func next() -> DispatchQueue {
-        lock.lock()
-        let current = counter
-        counter = counter &+ 1
-        lock.unlock()
-        return queues[Int(current % UInt32(queues.count))]
+        let nextValue = counter.increment()
+        let index = Int(UInt32(bitPattern: nextValue &- 1) % UInt32(queues.count))
+        return queues[index]
     }
 }
 
@@ -148,9 +145,9 @@ public class TextAsyncLayer: CALayer {
     private func _displayAsync(_ async: Bool) -> Void {
         let task: TextAsyncLayerDisplayTask?
         if Thread.isMainThread {
-            let layerBox = UncheckedLayerBox(self)
+            let layerBox = OSAllocatedUnfairLock<WeakLayer>(uncheckedState: WeakLayer(self))
             task = MainActor.assumeIsolated {
-                (layerBox.layer?.delegate as? TextAsyncLayerDelegate)?.newAsyncDisplayTask()
+                (layerBox.withLockUnchecked { $0.layer }?.delegate as? TextAsyncLayerDelegate)?.newAsyncDisplayTask()
             }
         } else {
             task = nil
@@ -162,7 +159,7 @@ public class TextAsyncLayer: CALayer {
             task?.didDisplay?(self, true)
             return
         }
-        
+
         if async {
             task?.willDisplay?(self)
             let tmpsentinel = self.sentinel
@@ -182,18 +179,19 @@ public class TextAsyncLayer: CALayer {
                 task?.didDisplay?(self, true)
                 return
             }
-            
-            let selfBox = UncheckedLayerBox(self)
-            let colorBox = UncheckedColorBox(tmpbackgroundColor)
-            let displayBlock = task?.display
-            let didDisplayBlock = task?.didDisplay
-            let taskSnapshot = DisplayTaskSnapshot(display: displayBlock, didDisplay: didDisplayBlock)
+
+            let selfBox = OSAllocatedUnfairLock<WeakLayer>(uncheckedState: WeakLayer(self))
+            let colorBox = OSAllocatedUnfairLock<CGColor?>(uncheckedState: tmpbackgroundColor)
+            let displayBox = OSAllocatedUnfairLock<DisplayTaskSnapshot>(
+                uncheckedState: DisplayTaskSnapshot(display: task?.display, didDisplay: task?.didDisplay)
+            )
             let effectiveScale = TextAsyncLayer.clampedRenderScale(for: size, requestedScale: scale)
             TextAsyncLayerGetDisplayQueue().async {
                 if isCancelled() {
                     DispatchQueue.main.async {
-                        guard let layer = selfBox.layer else { return }
-                        taskSnapshot.didDisplay?(layer, false)
+                        guard let layer = selfBox.withLockUnchecked({ $0.layer }) else { return }
+                        let didDisplay = displayBox.withLockUnchecked { $0.didDisplay }
+                        didDisplay?(layer, false)
                     }
                     return
                 }
@@ -202,41 +200,45 @@ public class TextAsyncLayer: CALayer {
                 format.opaque = tmpopaque
                 format.preferredRange = tmpPrefersExtendedRange ? .automatic : .standard
                 let renderer = UIGraphicsImageRenderer(size: size, format: format)
+                let bgColor = colorBox.withLockUnchecked { $0 }
+                let displayFn = displayBox.withLockUnchecked { $0.display }
                 let image = renderer.image { rendererContext in
                     let context = rendererContext.cgContext
                     if tmpopaque {
                         let fillRect = CGRect(origin: .zero, size: size)
                         context.saveGState()
-                        if colorBox.color == nil || colorBox.color!.alpha < 1 {
+                        if bgColor == nil || bgColor!.alpha < 1 {
                             context.setFillColor(UIColor.white.cgColor)
                             context.addRect(fillRect)
                             context.fillPath()
                         }
-                        if let bgColor = colorBox.color {
+                        if let bgColor = bgColor {
                             context.setFillColor(bgColor)
                             context.addRect(fillRect)
                             context.fillPath()
                         }
                         context.restoreGState()
                     }
-                    taskSnapshot.display?(context, size, isCancelled)
+                    displayFn?(context, size, isCancelled)
                 }
                 let renderedCGImage = image.cgImage
                 if isCancelled() {
                     DispatchQueue.main.async {
-                        guard let layer = selfBox.layer else { return }
-                        taskSnapshot.didDisplay?(layer, false)
+                        guard let layer = selfBox.withLockUnchecked({ $0.layer }) else { return }
+                        let didDisplay = displayBox.withLockUnchecked { $0.didDisplay }
+                        didDisplay?(layer, false)
                     }
                     return
                 }
-                let cgImageBox = UncheckedImageBox(renderedCGImage)
+                let cgImageBox = OSAllocatedUnfairLock<CGImage?>(uncheckedState: renderedCGImage)
                 DispatchQueue.main.async {
-                    guard let layer = selfBox.layer else { return }
+                    guard let layer = selfBox.withLockUnchecked({ $0.layer }) else { return }
+                    let didDisplay = displayBox.withLockUnchecked { $0.didDisplay }
                     if isCancelled() {
-                        taskSnapshot.didDisplay?(layer, false)
+                        didDisplay?(layer, false)
                     } else {
-                        layer.contents = cgImageBox.image
-                        taskSnapshot.didDisplay?(layer, true)
+                        layer.contents = cgImageBox.withLockUnchecked { $0 }
+                        didDisplay?(layer, true)
                     }
                 }
             }
@@ -289,39 +291,40 @@ public class TextAsyncLayer: CALayer {
     }
 }
 
-private final class UncheckedLayerBox: @unchecked Sendable {
+private final class WeakLayer {
     weak var layer: TextAsyncLayer?
     init(_ layer: TextAsyncLayer) { self.layer = layer }
 }
 
-private final class UncheckedColorBox: @unchecked Sendable {
-    let color: CGColor?
-    init(_ color: CGColor?) { self.color = color }
-}
-
-private struct DisplayTaskSnapshot: @unchecked Sendable {
+private struct DisplayTaskSnapshot {
     let display: ((_ context: CGContext?, _ size: CGSize, _ isCancelled: @escaping () -> Bool) -> Void)?
     let didDisplay: ((_ layer: CALayer, _ finished: Bool) -> Void)?
-}
-
-private final class UncheckedImageBox: @unchecked Sendable {
-    let image: CGImage?
-    init(_ image: CGImage?) { self.image = image }
 }
 
 /**
  A display task used by TextAsyncLayer to render the contents in background queue.
  */
-public class TextAsyncLayerDisplayTask: NSObject, @unchecked Sendable {
-    
+public final class TextAsyncLayerDisplayTask: NSObject, Sendable {
+
+    private struct Storage {
+        var willDisplay: ((_ layer: CALayer?) -> Void)?
+        var display: ((_ context: CGContext?, _ size: CGSize, _ isCancelled: @escaping () -> Bool) -> Void)?
+        var didDisplay: ((_ layer: CALayer, _ finished: Bool) -> Void)?
+    }
+
+    private let storage = OSAllocatedUnfairLock<Storage>(uncheckedState: Storage())
+
     /**
      This block will be called before the asynchronous drawing begins.
      It will be called on the main thread.
      
      block param layer: The layer.
      */
-    @objc public var willDisplay: ((_ layer: CALayer?) -> Void)?
-    
+    @objc public var willDisplay: ((_ layer: CALayer?) -> Void)? {
+        get { storage.withLockUnchecked { $0.willDisplay } }
+        set { storage.withLockUnchecked { $0.willDisplay = newValue } }
+    }
+
     /**
      This block is called to draw the layer's contents.
      
@@ -333,9 +336,11 @@ public class TextAsyncLayerDisplayTask: NSObject, @unchecked Sendable {
      block param isCancelled:  If this block returns `YES`, the method should cancel the
      drawing process and return as quickly as possible.
      */
-    @objc public var display: ((_ context: CGContext?, _ size: CGSize, _ isCancelled: @escaping () -> Bool) -> Void)?
-    
-    
+    @objc public var display: ((_ context: CGContext?, _ size: CGSize, _ isCancelled: @escaping () -> Bool) -> Void)? {
+        get { storage.withLockUnchecked { $0.display } }
+        set { storage.withLockUnchecked { $0.display = newValue } }
+    }
+
     /**
      This block will be called after the asynchronous drawing finished.
      It will be called on the main thread.
@@ -343,29 +348,24 @@ public class TextAsyncLayerDisplayTask: NSObject, @unchecked Sendable {
      block param layer:  The layer.
      block param finished:  If the draw process is cancelled, it's `NO`, otherwise it's `YES`;
      */
-    @objc public var didDisplay: ((_ layer: CALayer, _ finished: Bool) -> Void)?
+    @objc public var didDisplay: ((_ layer: CALayer, _ finished: Bool) -> Void)? {
+        get { storage.withLockUnchecked { $0.didDisplay } }
+        set { storage.withLockUnchecked { $0.didDisplay = newValue } }
+    }
 }
 
-/// A thread-safe incrementing counter with reference semantics so async cancellation observes updates.
-package final class TextSentinel: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _value: Int32 = 0
-    
+/// A thread-safe incrementing counter backed by `BSTextAtomicInt32`.
+package final class TextSentinel: Sendable {
+    private let counter = BSTextAtomicInt32(0)
+
     /// Returns the current value of the counter.
     internal var value: Int32 {
-        lock.lock()
-        let v = _value
-        lock.unlock()
-        return v
+        counter.value
     }
-    
+
     /// Increase the value atomically and return the new value.
     @discardableResult
     internal func increase() -> Int32 {
-        lock.lock()
-        _value = _value &+ 1
-        let v = _value
-        lock.unlock()
-        return v
+        counter.increment()
     }
 }

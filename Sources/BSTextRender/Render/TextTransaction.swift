@@ -9,6 +9,7 @@
 import BSTextCore
 import UIKit
 import CoreFoundation
+import os
 
 @MainActor
 private var transactionSet = Set<TextTransaction>()
@@ -20,7 +21,7 @@ private let kRunLoopObserverCallBack: CFRunLoopObserverCallBack = { _, _, _ in
         }
         let currentSet = transactionSet
         transactionSet.removeAll(keepingCapacity: true)
-        
+
         autoreleasepool {
             for transaction in currentSet {
                 guard let target = transaction.target else { continue }
@@ -45,24 +46,35 @@ private let kTextTransactionSetup: Int = {
     return 0
 }()
 
-public class TextTransaction: NSObject, @unchecked Sendable {
-    
-    fileprivate weak var target: AnyObject?
-    fileprivate let targetIdentifier: ObjectIdentifier
-    fileprivate var selector: Selector
-    
+public final class TextTransaction: NSObject, Sendable {
+
+    private struct State {
+        weak var target: AnyObject?
+        var selector: Selector
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+    private let targetIdentifier: ObjectIdentifier
+
+    fileprivate var target: AnyObject? {
+        state.withLockUnchecked { $0.target }
+    }
+
+    fileprivate var selector: Selector {
+        state.withLockUnchecked { $0.selector }
+    }
+
     @objc(transactionWithTarget:selector:)
     public class func transaction(with target: AnyObject, selector: Selector) -> TextTransaction {
         return TextTransaction(target: target, selector: selector)
     }
-    
+
     public init(target: AnyObject, selector: Selector) {
-        self.target = target
+        self.state = OSAllocatedUnfairLock(uncheckedState: State(target: target, selector: selector))
         self.targetIdentifier = ObjectIdentifier(target)
-        self.selector = selector
         super.init()
     }
-    
+
     @objc public func commit() {
         if Thread.isMainThread {
             MainActor.assumeIsolated {
@@ -82,14 +94,14 @@ public class TextTransaction: NSObject, @unchecked Sendable {
             }
         }
     }
-    
+
     override public var hash: Int {
         var hasher = Hasher()
         hasher.combine(selector)
         hasher.combine(targetIdentifier)
         return hasher.finalize()
     }
-    
+
     override public func isEqual(_ object: Any?) -> Bool {
         guard let other = object as? TextTransaction else {
             return false

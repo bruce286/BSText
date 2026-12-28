@@ -116,7 +116,7 @@ public enum BSTextCoreUtilities {
         return CGRect(x: 0.75, y: originY, width: h, height: h)
     }
 
-    // MARK: - Immutable Vertical Form Character Sets (zero nonisolated(unsafe))
+    // MARK: - Immutable Vertical Form Character Sets
 
     /// Characters that should rotate when laid out in vertical CJK form.
     public static let verticalFormRotateCharacterSet: CharacterSet = {

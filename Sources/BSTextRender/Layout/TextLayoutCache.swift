@@ -12,6 +12,7 @@
 
 import BSTextCore
 import UIKit
+import os
 
 /// Immutable, hashable snapshot of layout-affecting `TextContainer` properties.
 public struct BSTextContainerSnapshot: Hashable, Sendable {
@@ -149,52 +150,39 @@ private final class LayoutCacheKey: NSObject {
 }
 
 /// Bounded cost-based cache for safe `TextLayout` reuse (e.g. scrolling feeds & SwiftUI sizing probes).
-public final class BSTextLayoutCache: @unchecked Sendable {
+public final class BSTextLayoutCache: Sendable {
     public static let shared = BSTextLayoutCache()
 
-    private let configLock = NSLock()
-    private var _maxCharacterLength: Int = 6_000
-    private var _isEnabled: Bool = true
+    private struct Config: Sendable {
+        var maxCharacterLength: Int = 6_000
+        var isEnabled: Bool = true
+    }
+
+    private let config = OSAllocatedUnfairLock<Config>(initialState: Config())
 
     /// Maximum UTF-16 length eligible for caching. Very long documents bypass shared caching.
     public var maxCharacterLength: Int {
-        get {
-            configLock.lock()
-            let value = _maxCharacterLength
-            configLock.unlock()
-            return value
-        }
-        set {
-            configLock.lock()
-            _maxCharacterLength = newValue
-            configLock.unlock()
-        }
+        get { config.withLock { $0.maxCharacterLength } }
+        set { config.withLock { $0.maxCharacterLength = newValue } }
     }
 
     /// Global toggle to enable or disable shared layout caching.
     public var isEnabled: Bool {
-        get {
-            configLock.lock()
-            let value = _isEnabled
-            configLock.unlock()
-            return value
-        }
-        set {
-            configLock.lock()
-            _isEnabled = newValue
-            configLock.unlock()
-        }
+        get { config.withLock { $0.isEnabled } }
+        set { config.withLock { $0.isEnabled = newValue } }
     }
 
-    private let cache = NSCache<LayoutCacheKey, TextLayout>()
+    private let cache: OSAllocatedUnfairLock<NSCache<LayoutCacheKey, TextLayout>>
 
     public init(totalCostLimit: Int = 50_000, countLimit: Int = 500) {
-        cache.totalCostLimit = totalCostLimit
-        cache.countLimit = countLimit
+        let storage = NSCache<LayoutCacheKey, TextLayout>()
+        storage.totalCostLimit = totalCostLimit
+        storage.countLimit = countLimit
+        self.cache = OSAllocatedUnfairLock(uncheckedState: storage)
     }
 
     public func removeAll() {
-        cache.removeAllObjects()
+        cache.withLockUnchecked { $0.removeAllObjects() }
     }
 
     /// Returns true if the text/container pair satisfies all cache safety invariants.
@@ -290,7 +278,7 @@ public final class BSTextLayoutCache: @unchecked Sendable {
             truncationToken: container.truncationToken,
             snapshot: snapshot
         )
-        if let cached = cache.object(forKey: key) {
+        if let cached = cache.withLockUnchecked({ $0.object(forKey: key) }) {
             return cached
         }
 
@@ -298,7 +286,7 @@ public final class BSTextLayoutCache: @unchecked Sendable {
             return nil
         }
         let cost = max(1, cacheRange.length + created.lines.count * 16)
-        cache.setObject(created, forKey: key, cost: cost)
+        cache.withLockUnchecked { $0.setObject(created, forKey: key, cost: cost) }
         return created
     }
 }
